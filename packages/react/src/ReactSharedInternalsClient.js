@@ -10,7 +10,11 @@
 import type {Dispatcher} from 'react-reconciler/src/ReactInternalTypes';
 import type {AsyncDispatcher} from 'react-reconciler/src/ReactInternalTypes';
 import type {Transition} from './ReactStartTransition';
-import type {GestureProvider, GestureOptions} from 'shared/ReactTypes';
+import type {
+  ReactStore,
+  GestureProvider,
+  GestureOptions,
+} from 'shared/ReactTypes';
 
 import {enableGestureTransition} from 'shared/ReactFeatureFlags';
 
@@ -27,6 +31,9 @@ export type SharedStateClient = {
   T: null | Transition, // ReactCurrentBatchConfig for Transitions
   S: null | onStartTransitionFinish,
   G: null | onStartGestureTransitionFinish,
+  onStoreWrite?: (ReactStore<any, any>, any, null | (any => any)) => void,
+  // True while invoking a queued non-transition useActionState callback.
+  isInQueuedAction?: boolean,
 
   // DEV-only
 

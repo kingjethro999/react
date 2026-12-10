@@ -111,7 +111,9 @@ import {
   enableLegacyHidden,
   enableCPUSuspense,
   enableViewTransition,
+  enableStore,
 } from 'shared/ReactFeatureFlags';
+import {suspendIfStoreActionPending} from './ReactFiberStore';
 import shallowEqual from 'shared/shallowEqual';
 import getComponentNameFromFiber from 'react-reconciler/src/getComponentNameFromFiber';
 import getComponentNameFromType from 'shared/getComponentNameFromType';
@@ -1858,6 +1860,9 @@ function updateHostRoot(
   // it needs to happen after the `pushCacheProvider` call above to avoid a
   // context stack mismatch. A bit unfortunate.
   suspendIfUpdateReadFromEntangledAsyncAction();
+  if (enableStore) {
+    suspendIfStoreActionPending();
+  }
 
   // Caution: React DevTools currently depends on this property
   // being called "element".
@@ -3805,6 +3810,9 @@ function attemptEarlyBailoutIfNoScheduledUpdate(
 
       const cache: Cache = current.memoizedState.cache;
       pushCacheProvider(workInProgress, cache);
+      if (enableStore) {
+        suspendIfStoreActionPending();
+      }
       resetHydrationState();
       break;
     }

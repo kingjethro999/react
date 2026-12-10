@@ -20,7 +20,9 @@ import {
   enableYieldingBeforePassive,
   enableGestureTransition,
   enableDefaultTransitionIndicator,
+  enableStore,
 } from 'shared/ReactFeatureFlags';
+import {retireStoreGroups} from './ReactFiberStore';
 import {
   NoLane,
   NoLanes,
@@ -310,6 +312,7 @@ function processRootScheduleInMicrotask() {
     flushSyncWorkAcrossRoots_impl(syncTransitionLanes);
   }
 
+  if (enableStore) retireStoreGroups(~NoLanes);
   if (currentEventTransitionLane !== NoLane) {
     // Reset Event Transition Lane so that we allocate a new one next time.
     currentEventTransitionLane = NoLane;

@@ -18,6 +18,8 @@
 import type {FiberRoot, LaneStorage} from './ReactInternalTypes';
 import type {Lanes, LaneMap} from './ReactFiberLane';
 
+import {enableStore} from 'shared/ReactFeatureFlags';
+import {getUnreadLanes} from './ReactFiberStore';
 import {NoLanes, createLaneMap, pickArbitraryLaneIndex} from './ReactFiberLane';
 
 const laneStorage: LaneMap<LaneStorage | null> = createLaneMap(null);
@@ -25,7 +27,7 @@ let lanesWithStorage: Lanes = NoLanes;
 
 // The roots that may have work pending. A root is added when it's updated, and
 // removed once it has none.
-const rootsWithPendingWork: Set<FiberRoot> = new Set();
+export const rootsWithPendingWork: Set<FiberRoot> = new Set();
 
 // A lane's storage, by lane index, or null if it has none.
 export function peekLaneStorage(index: number): LaneStorage | null {
@@ -49,7 +51,7 @@ export function trackRootForLaneStorage(root: FiberRoot): void {
 
 // Drops the storage of every lane no root has work pending on.
 function releaseLaneStorage(): void {
-  let kept = NoLanes;
+  let kept = enableStore ? getUnreadLanes() : NoLanes;
   rootsWithPendingWork.forEach(root => {
     if (root.pendingLanes === NoLanes) {
       rootsWithPendingWork.delete(root);

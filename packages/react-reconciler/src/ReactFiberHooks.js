@@ -1226,7 +1226,7 @@ function useStore<T>(store: ReactStore<T>): T {
   }
   let reads = componentUpdateQueue.storeReads;
   if (reads == null) reads = componentUpdateQueue.storeReads = [];
-  const selected = readStore(store, root);
+  const selected = readStore(store, root, fiber);
   const value = getIsHydrating() ? store._initial : selected;
   reads.push(store, value);
   return value;

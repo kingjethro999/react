@@ -23,11 +23,10 @@ import {
   includesTransitionLane,
   includesOnlyTransitions,
   pickArbitraryLane,
-  mergeLanes,
   getEntangledLanes,
   markRootEntangled,
 } from './ReactFiberLane';
-import {markUpdateLaneFromFiberToRoot} from './ReactFiberConcurrentUpdates';
+import {enqueueConcurrentRenderForLane} from './ReactFiberConcurrentUpdates';
 import {
   scheduleUpdateOnFiber,
   markSkippedUpdateLanes,
@@ -284,12 +283,6 @@ export function prepareStoreRender(root: FiberRoot, lanes: Lanes): void {
     if ((included & action) !== NoLanes && (changed || included !== action)) {
       didReadEntangledStoreAction = true;
     }
-    const readers = store._readers;
-    if (changed && readers !== null) {
-      readers.forEach(fiber =>
-        markUpdateLaneFromFiberToRoot(fiber, null, included),
-      );
-    }
   });
   work.skipped = skipped;
   markSkippedUpdateLanes(skipped);
@@ -306,12 +299,19 @@ export function suspendIfStoreActionPending(): void {
   }
 }
 
-export function readStore<T, A>(store: ReactStore<T, A>, root: FiberRoot): T {
+export function readStore<T, A>(
+  store: ReactStore<T, A>,
+  root: FiberRoot,
+  fiber: Fiber,
+): T {
   const work: StoreWork =
     store._owner === root
       ? (storeWork.get(root) as any)
       : observeStore(store, root);
   const writes = work.stores.get(store) || NoLanes;
+  // As with a skipped hook update, preserve this work through an
+  // intervening urgent render, including when the reader just mounted.
+  fiber.lanes |= writes & ~currentStoreLanes;
   if (writes && needsLatest.has(store)) {
     // An urgent first read must retry with the companion work. Keep
     // requiring this if that attempt suspends before it can commit.
@@ -401,11 +401,7 @@ function updateObservedStore<T, A>(
   const hostRoot = root.current;
   if (!alreadyPending || enableSchedulingProfiler) {
     getReaders(store).forEach(fiber => {
-      fiber.lanes = mergeLanes(fiber.lanes, lane);
-      const alternate = fiber.alternate;
-      if (alternate !== null) {
-        alternate.lanes = mergeLanes(alternate.lanes, lane);
-      }
+      enqueueConcurrentRenderForLane(fiber, lane);
       if (enableSchedulingProfiler) markStateUpdateScheduled(fiber, lane);
     });
   }
@@ -422,6 +418,16 @@ export function getStoreReads(fiber: Fiber | null): Reads | null {
   if (fiber === null) return null;
   const state: any = fiber.updateQueue;
   return state === null ? null : state.storeReads || null;
+}
+
+function subscribeStore(store: ReactStore<any, any>, fiber: Fiber): void {
+  getReaders(store).add(fiber);
+  // A write between the first read and subscription missed this Fiber.
+  const work: StoreWork = storeWork.get(store._owner as any) as any;
+  const missed = (work.stores.get(store) || NoLanes) & ~fiber.lanes;
+  if (missed !== NoLanes) {
+    enqueueConcurrentRenderForLane(fiber, pickArbitraryLane(missed));
+  }
 }
 
 function unsubscribeStore(store: ReactStore<any, any>, fiber: Fiber): void {
@@ -454,18 +460,18 @@ export function commitStoreReads(
   }
   if (finished !== null && next !== null) {
     if (!Array.isArray(next)) {
-      next.forEach(store => getReaders(store).add(finished));
+      next.forEach(store => subscribeStore(store, finished));
       return;
     }
     let stale = false;
     for (let i = 0; i < next.length; i += 2) {
       const store = next[i];
-      getReaders(store).add(finished);
+      subscribeStore(store, finished);
       // Hydration reads the creation value to match the server.
       if (!is(next[i + 1], store._committed)) stale = true;
     }
     if (stale) {
-      const root = markUpdateLaneFromFiberToRoot(finished, null, SyncLane);
+      const root = enqueueConcurrentRenderForLane(finished, SyncLane);
       if (root !== null) scheduleUpdateOnFiber(root, finished, SyncLane);
     }
   }

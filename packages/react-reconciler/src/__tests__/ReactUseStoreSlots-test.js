@@ -997,7 +997,7 @@ it('keeps subscribed and unread stores consistent when a queued action writes to
     const current = React.use(summary);
     const value = visible ? React.use(detail) : null;
     React.useLayoutEffect(() => {
-      if (visible) commits.push([current, value]);
+      if (visible) commits.push([result, current, value]);
     });
     return result + '/' + current + '/' + value;
   }
@@ -1009,15 +1009,16 @@ it('keeps subscribed and unread stores consistent when a queued action writes to
     });
   });
   // The result was queued at dispatch, but React runs the second action
-  // later. Its two writes must stay together even if the result commits first.
+  // later. Its two writes must commit with the result.
   await act(() => finishFirst());
   await act(() => noop.flushSync(reveal));
   expect(root).toMatchRenderedOutput('0/0/0');
   await act(() => finishSecond());
   expect(root).toMatchRenderedOutput('2/2/2');
-  for (let i = 0; i < commits.length; i++) {
-    expect(commits[i][0]).toBe(commits[i][1]);
-  }
+  expect(commits).toEqual([
+    [0, 0, 0],
+    [2, 2, 2],
+  ]);
 });
 
 // @gate enableStore
@@ -1260,10 +1261,10 @@ it('rejects reading a store inside a cached function', async () => {
   const {assertConsoleErrorDev} = require('internal-test-utils');
   store = React.unstable_createStore(1);
   const read = React.cache(() => React.use(store));
-  function Reader() {
+  function Child() {
     return read();
   }
-  await expect(act(() => root.render(<Reader />))).rejects.toThrow(
+  await expect(act(() => root.render(<Child />))).rejects.toThrow(
     "Cannot read properties of null (reading 'use')",
   );
   assertConsoleErrorDev([
@@ -1271,7 +1272,7 @@ it('rejects reading a store inside a cached function', async () => {
       'in `cache` on the client. A caller that gets a cached answer skips ' +
       'the function, so its hooks would depend on whether the answer was ' +
       'cached.\n' +
-      '    in Reader (at **)',
+      '    in Child (at **)',
   ]);
 });
 
@@ -1336,4 +1337,330 @@ it('applies the optimistic update to the committed value on the first store read
 
   await act(async () => resolve());
   expect(root).toMatchRenderedOutput('1');
+});
+
+// @gate enableStore
+it('waits for the latest pair if a peer root still holds an older base', async () => {
+  const summary = React.unstable_createStore(0);
+  const detail = React.unstable_createStore(0);
+  const peer = noop.createRoot();
+  let reveal, resolve;
+  const data = new Promise(r => (resolve = r));
+  function App() {
+    const [show, setShow] = React.useState(false);
+    reveal = () => setShow(true);
+    const a = React.use(summary);
+    if (a === 2) React.use(data);
+    const b = show ? React.use(detail) : '-';
+    React.useLayoutEffect(() => {
+      commits.push([a, b]);
+    });
+    return a + '/' + b;
+  }
+  function Other() {
+    React.use(data);
+    return 'ready';
+  }
+  await act(() => {
+    root.render(<App />);
+    peer.render('waiting');
+  });
+  await act(() => {
+    summary.update(1);
+    detail.update(1);
+    React.startTransition(() => peer.render(<Other />));
+  });
+  expect(root).toMatchRenderedOutput('1/-');
+  await act(() => {
+    summary.update(2);
+    detail.update(2);
+  });
+  await act(() => noop.flushSync(reveal));
+  await act(() => resolve());
+  expect(commits).toEqual([
+    [0, '-'],
+    [1, '-'],
+    [2, 2],
+  ]);
+});
+
+// @gate enableStore
+it('a pending store write can unblock a first read that suspended at the shell', async () => {
+  const initial = new Promise(() => {});
+  store = React.unstable_createStore(initial);
+  let finish;
+  const action = new Promise(resolve => {
+    finish = resolve;
+  });
+  function Page() {
+    return React.use(React.use(store));
+  }
+  await act(() => root.render('previous page'));
+  await act(() => {
+    React.startTransition(() => {
+      store.update(Promise.resolve('new page'));
+      return action;
+    });
+  });
+  await act(() => root.render(<Page />));
+  expect(root).toMatchRenderedOutput('previous page');
+
+  // The initial resource never settles. Only the pending write can retry
+  // the page, which has yet to commit and register its subscription.
+  await act(() => finish());
+  expect(root).toMatchRenderedOutput('new page');
+});
+
+// @gate enableStore
+it('prepares both halves of an Action that settles after the root selects its store value', async () => {
+  store = React.unstable_createStore(0);
+  let setRevision;
+  let finish;
+  function App() {
+    const [revision, set] = React.useState(0);
+    setRevision = set;
+    const value = React.use(store);
+    React.useLayoutEffect(() => {
+      commits.push([revision, value]);
+    });
+    return value;
+  }
+  await act(() => root.render(<App />));
+  // Yield before HostRoot checks whether the Action is still pending.
+  const stores = require('../ReactFiberStore');
+  const prepare = stores.prepareStoreRender;
+  jest.spyOn(stores, 'prepareStoreRender').mockImplementationOnce((...args) => {
+    prepare(...args);
+    Scheduler.log('prepared');
+  });
+  await act(async () => {
+    React.startTransition(async () => {
+      store.update(1);
+      await new Promise(r => (finish = r));
+      React.startTransition(() => setRevision(1));
+    });
+    await waitFor(['prepared']);
+    finish();
+  });
+  expect(commits).toEqual([
+    [0, 0],
+    [1, 1],
+  ]);
+});
+
+// @gate enableStore
+it('keeps an equal write in a reused lane entangled with its companion', async () => {
+  const scheduler = require('../ReactFiberRootScheduler');
+  const lane = scheduler.requestTransitionLane({});
+  const requestLane = jest
+    .spyOn(scheduler, 'requestTransitionLane')
+    .mockReturnValue(lane);
+  store = React.unstable_createStore(0);
+  let block;
+  let resolve;
+  const pending = new Promise(r => {
+    resolve = r;
+  });
+  function App() {
+    const value = React.use(store);
+    const [blocked, setBlocked] = React.useState(false);
+    block = setBlocked;
+    if (value === 1 && !blocked) Scheduler.log(1);
+    if (blocked) React.use(pending);
+    React.useLayoutEffect(() => {
+      commits.push([value, blocked]);
+    });
+    return <span prop={value} />;
+  }
+
+  await act(() => root.render(<App />));
+  await act(async () => {
+    React.startTransition(() => store.update(1));
+    await waitFor([1]);
+    React.startTransition(() => {
+      store.update(1);
+      block(true);
+    });
+  });
+  requestLane.mockReturnValue(lane << 1);
+  await act(() => React.startTransition(() => store.update(3)));
+  expect(commits).toEqual([[0, false]]);
+  await act(() => resolve());
+  expect(commits).toEqual([
+    [0, false],
+    [3, true],
+  ]);
+});
+
+// @gate enableStore
+it('pairs the updates on either side of an await when revealing a fallback', async () => {
+  await checkDeferredCompanion('state');
+});
+
+// @gate enableStore
+it('pairs a deferred class update with its late store write', async () => {
+  await checkDeferredCompanion('class');
+});
+
+// @gate enableStore
+it('reverts a deferred optimistic update with its authoritative store write', async () => {
+  await checkDeferredCompanion('optimistic');
+});
+
+async function checkDeferredCompanion(source) {
+  const detail = React.unstable_createStore(0);
+  let resolve;
+  const pending = new Promise(r => (resolve = r));
+  let setRevision;
+  let setPage;
+  function Read({revision, page}) {
+    const value = React.use(detail);
+    if (page === 1) React.use(pending);
+    React.useLayoutEffect(() => {
+      commits.push([revision, value]);
+    });
+    return revision + '/' + value;
+  }
+  function Hooks() {
+    const [revision, update] = React.useState(0);
+    const [optimistic, addOptimistic] = React.useOptimistic(0);
+    const [page, navigate] = React.useState(0);
+    setPage = navigate;
+    if (source === 'optimistic') {
+      setRevision = addOptimistic;
+      return <Read revision={optimistic} page={page} />;
+    }
+    setRevision = update;
+    return <Read revision={revision} page={page} />;
+  }
+  class Class extends React.Component {
+    state = {revision: 0, page: 0};
+    render() {
+      setRevision = revision => this.setState({revision});
+      setPage = page => this.setState({page});
+      return <Read revision={this.state.revision} page={this.state.page} />;
+    }
+  }
+  await act(() =>
+    root.render(
+      <React.Suspense fallback="Loading">
+        {source === 'class' ? <Class /> : <Hooks />}
+      </React.Suspense>,
+    ),
+  );
+
+  await act(() =>
+    React.startTransition(async () => {
+      setRevision(1);
+      await pending;
+      detail.update(1);
+    }),
+  );
+  const optimistic = source === 'optimistic';
+  expect(root).toMatchRenderedOutput(optimistic ? '1/0' : '0/0');
+  await act(() => setPage(1));
+  expect(root).toMatchRenderedOutput('Loading');
+
+  // The primary tree deferred the update or revert before the store write.
+  // Revealing it on an ordinary lane also processes that deferred work.
+  commits.length = 0;
+  Scheduler.unstable_advanceTime(500);
+  await act(async () => {
+    resolve();
+    await pending;
+    await Promise.resolve();
+    setPage(2);
+  });
+  expect(root).toMatchRenderedOutput(optimistic ? '0/1' : '1/1');
+  commits.forEach(([revision, value]) => {
+    expect(value).toBe(optimistic ? 1 - revision : revision);
+  });
+}
+
+// @gate enableStore
+it('pairs writes after an await with the queued action result that still suspends', async () => {
+  const summary = React.unstable_createStore(0);
+  const detail = React.unstable_createStore(0);
+  let dispatch;
+  let reveal;
+  let finishFirst;
+  let finishSecond;
+  let resolve;
+  const resource = new Promise(r => (resolve = r));
+  async function action(_, next) {
+    if (next === 1) {
+      await new Promise(r => (finishFirst = r));
+    } else {
+      await new Promise(r => (finishSecond = r));
+      summary.update(next);
+      detail.update(next);
+    }
+    return next;
+  }
+  function App() {
+    const [result, update] = React.useActionState(action, 0);
+    const [visible, show] = React.useState(false);
+    dispatch = update;
+    reveal = () => show(true);
+    if (result === 2) React.use(resource);
+    const a = React.use(summary);
+    const b = visible ? React.use(detail) : null;
+    React.useLayoutEffect(() => {
+      commits.push([result, a, b]);
+    }, [result, a, b]);
+    return a;
+  }
+  await act(() => root.render(<App />));
+  await act(() => {
+    React.startTransition(() => {
+      dispatch(1);
+      dispatch(2);
+    });
+  });
+  await act(() => finishFirst());
+  await act(() => finishSecond());
+  // The second action finished. Its result is waiting for the resource.
+  await act(() => noop.flushSync(reveal));
+  await act(() => resolve());
+  expect(commits).toEqual([
+    [0, 0, null],
+    [0, 0, 0],
+    [2, 2, 2],
+  ]);
+});
+
+// @gate enableStore
+it('reveals the last committed pair after two rounds of overlapping writes', async () => {
+  const parent = React.unstable_createStore(0);
+  const detail = React.unstable_createStore(0);
+  let show;
+  let resolve;
+  const resource = new Promise(r => (resolve = r));
+
+  function Screen() {
+    const [visible, setVisible] = React.useState(false);
+    show = setVisible;
+    const left = React.use(parent);
+    if (left === 1 || left >= 3) React.use(resource);
+    const right = visible ? React.use(detail) : 'hidden';
+    const text = left + '/' + right;
+    React.useLayoutEffect(() => {
+      commits.push(text);
+    });
+    return text;
+  }
+
+  function write(n) {
+    detail.update(n);
+    parent.update(n);
+  }
+
+  await act(() => root.render(<Screen />));
+  await act(() => write(1)); // Suspends.
+  await act(() => write(2)); // Replaces 1 and commits.
+  await act(() => write(3)); // Suspends.
+  await act(() => write(4)); // Still suspended.
+  await act(() => noop.flushSync(() => show(true)));
+  await act(() => resolve());
+  expect(commits).toEqual(['0/hidden', '2/hidden', '2/2', '4/4']);
 });

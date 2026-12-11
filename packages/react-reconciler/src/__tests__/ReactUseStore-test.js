@@ -2133,7 +2133,7 @@ describe('transitions', () => {
     });
 
     // @gate enableStore
-    it('a first reader after a subscription gap starts from the latest write during a transition', async () => {
+    it('a first reader after a subscription gap keeps the committed value during a transition', async () => {
       const store = createStore(0);
 
       function Reader() {
@@ -2169,17 +2169,17 @@ describe('transitions', () => {
         expectStoreOwned(store, false);
         expectNoPendingUpdates(store);
         ReactNoop.flushSync(() => setCount(1));
-        // The new subscription starts from the head while the tab is pending.
+        // The tab and its store write are both still pending.
         ReactNoop.flushSync(() => setShow(true));
-        assertLog(['Tab: a 0', 'Tab: a 1', 'Tab: a 1', 'Reader: 1']);
-        expect(root).toMatchRenderedOutput('Tab: a 1Reader: 1');
+        assertLog(['Tab: a 0', 'Tab: a 1', 'Tab: a 1', 'Reader: 0']);
+        expect(root).toMatchRenderedOutput('Tab: a 1Reader: 0');
       });
       assertLog(['Tab: b 1', 'Reader: 1']);
       expect(root).toMatchRenderedOutput('Tab: b 1Reader: 1');
     });
 
     // @gate enableStore
-    it('a first reader after a subscription gap starts from the latest write during an async action', async () => {
+    it('a first reader after a subscription gap keeps the committed value during an async action', async () => {
       const store = createStore(0);
 
       function Reader() {
@@ -2213,16 +2213,16 @@ describe('transitions', () => {
 
       expectStoreOwned(store, false);
       await act(() => ReactNoop.flushSync(() => setShow(true)));
-      assertLog(['Reader: 1']);
-      expect(root).toMatchRenderedOutput('Reader: 1');
+      assertLog(['Reader: 0']);
+      expect(root).toMatchRenderedOutput('Reader: 0');
 
       await act(() => resolve());
-      assertLog([]);
+      assertLog(['Reader: 1']);
       expect(root).toMatchRenderedOutput('Reader: 1');
     });
   });
 
-  // Before the first read, writes immediately advance the starting value.
+  // Before the first read, the lane storage keeps the previous value.
   describe('updates to a store that no root reads', () => {
     // @gate enableStore
     it('a reader that mounts in the same transition sees an unread update', async () => {
@@ -4280,7 +4280,7 @@ describe('root ownership', () => {
     // The commit of the render that updates the store waits on a suspensey
     // resource.
     await act(() => {
-      ReactNoop.idleUpdates(() => {
+      startTransition(() => {
         store.update(2);
         root.render(
           <>
@@ -4293,9 +4293,15 @@ describe('root ownership', () => {
     assertLog(['Reader: 2']);
     expect(root).toMatchRenderedOutput('Reader: 1');
 
+    // Cycle through the other transition lanes without scheduling a commit.
+    const unread = createStore(0);
+    for (let i = 1; i < 10; i++) {
+      await act(() => unread.update(i));
+    }
+
     await act(() => {
       // Another root is updated in the same lane before the commit.
-      ReactNoop.idleUpdates(() => setOther(1));
+      startTransition(() => setOther(1));
       ReactNoop.resolveSuspenseyThing('A');
       expect(root).toMatchRenderedOutput(
         <>

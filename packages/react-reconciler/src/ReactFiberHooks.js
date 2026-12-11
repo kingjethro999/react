@@ -151,6 +151,7 @@ import {
 import type {ThenableState} from './ReactFiberThenable';
 import type {Transition} from 'react/src/ReactStartTransition';
 import {
+  entangleAsyncAction,
   peekEntangledActionLane,
   peekEntangledActionThenable,
   chainThenableValue,
@@ -1232,8 +1233,8 @@ function useStore<T>(store: ReactStore<T>): T {
 }
 
 function finishStoreReads(current: Fiber | null, workInProgress: Fiber): void {
-  const prev = getStoreReads(current) as Array<any> | null;
-  const next = getStoreReads(workInProgress) as Array<any> | null;
+  const prev: Array<any> | null = getStoreReads(current) as any;
+  const next: Array<any> | null = getStoreReads(workInProgress) as any;
   if (prev === next) return;
   if (prev !== null && next !== null && prev.length === next.length) {
     let i = 0;
@@ -2296,6 +2297,11 @@ function dispatchActionState<S, P>(
     actionNode.next = actionQueue.pending = actionNode;
     runActionStateAction(actionQueue, actionNode);
   } else {
+    // Keep the dispatch lane active until the queued transition runs.
+    // Otherwise its store writes can land on a fresh lane.
+    if (enableStore && prevTransition !== null) {
+      entangleAsyncAction(prevTransition, actionNode as any);
+    }
     // There's already an action running. Add to the queue.
     const first = last.next;
     actionNode.next = first;

@@ -21,6 +21,8 @@ import {
   NoLanes,
   SyncLane,
   includesTransitionLane,
+  includesOnlyTransitions,
+  pickArbitraryLane,
   mergeLanes,
   getEntangledLanes,
   markRootEntangled,
@@ -323,9 +325,12 @@ function updateObservedStore<T, A>(
 ): void {
   const root = store._owner;
   if (root === null) return;
-  const lane = requestTransitionLane(ReactSharedInternals.T);
-  const isRenderPhaseUpdate = __DEV__ && isStoreUpdateDuringRender(root);
-  if (isRenderPhaseUpdate) {
+  const isRenderPhaseUpdate = isStoreUpdateDuringRender(root);
+  const lane =
+    isRenderPhaseUpdate && includesOnlyTransitions(currentStoreLanes)
+      ? pickArbitraryLane(currentStoreLanes)
+      : requestTransitionLane(ReactSharedInternals.T);
+  if (__DEV__ && isRenderPhaseUpdate) {
     // Unlike the state of a component, a store is shared, so updating it
     // during render is a side effect.
     warnAboutStoreUpdateInRenderDEV();

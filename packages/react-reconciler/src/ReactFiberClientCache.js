@@ -15,13 +15,16 @@
 // it invokes the wrapped function and writes the result (or thrown error /
 // thenable) back. Thrown thenables are cached only until they settle.
 //
-// Lookups check the caller's own lanes first, then fall back to any other lane
-// that currently has storage so pending work can share cached results across
-// lanes and roots. New results are written to all of the caller's own lanes,
-// and hits are copied to any own lane that doesn't have the entry yet.
+// Lookups check the caller's own lanes first, then any enclosing held storages
+// (nearest-first), and finally any other active lane so pending work can share
+// cached results across lanes and roots. New results are written to all own
+// lanes and enclosing held storages. Hits are copied to any own lanes that
+// lack the entry, and to held storages only if none of them already had one—
+// ensuring we don't copy an entry from one holder into an unrelated holder.
 
 import type {ClientCacheDispatcher, LaneStorage} from './ReactInternalTypes';
 import type {Lane, Lanes} from './ReactFiberLane';
+import type {HeldLaneStorage} from './ReactFiberLaneStorage';
 import type {CacheNode} from 'shared/ReactCacheNode';
 import type {Thenable} from 'shared/ReactTypes';
 
@@ -40,12 +43,11 @@ import {
   peekLaneStorage,
   getLaneStorage,
   getLanesWithStorage,
+  getOwnLanesInRender,
+  getHeldLaneStorageInRender,
   keepLaneStorageUntilEventEnds,
 } from './ReactFiberLaneStorage';
-import {
-  getWorkInProgressRootRenderLanes,
-  requestLaneOutsideRender,
-} from './ReactFiberWorkLoop';
+import {requestLaneOutsideRender} from './ReactFiberWorkLoop';
 
 type Args = $ReadOnlyArray<mixed>;
 
@@ -129,49 +131,91 @@ function findAnswerInLanes(
   return undefined;
 }
 
-function getAnswer(
-  lanes: Lanes,
+function findAnswerInHeld(
+  held: HeldLaneStorage | null,
   fn: Function,
   args: Args,
 ): CacheNode<mixed> | void {
-  let answer = findAnswerInLanes(lanes, fn, args);
-  if (answer !== undefined && (lanes & (lanes - 1)) === NoLanes) {
-    // Fast path: rendering a single lane and it already has the entry.
-    return answer;
+  for (let node = held; node !== null; node = node.next) {
+    const answer = findAnswer(node.storage, fn, args);
+    if (answer !== undefined) {
+      return answer;
+    }
   }
+  return undefined;
+}
+
+function getAnswer(
+  ownLanes: Lanes,
+  held: HeldLaneStorage | null,
+  fn: Function,
+  args: Args,
+): CacheNode<mixed> | void {
+  const ownAnswer = findAnswerInLanes(ownLanes, fn, args);
+  const isOneLane = (ownLanes & (ownLanes - 1)) === NoLanes;
+  if (ownAnswer !== undefined && isOneLane && held === null) {
+    // Fast path: rendering a single lane outside any holder, and it already
+    // has the entry.
+    return ownAnswer;
+  }
+  const heldAnswer = findAnswerInHeld(held, fn, args);
+  let answer = ownAnswer !== undefined ? ownAnswer : heldAnswer;
   if (answer === undefined) {
     // Pending work on another lane may already have computed this entry.
-    answer = findAnswerInLanes(getLanesWithStorage() & ~lanes, fn, args);
+    answer = findAnswerInLanes(getLanesWithStorage() & ~ownLanes, fn, args);
     if (answer === undefined) {
       return undefined;
     }
   }
   const status = answer.s === ERRORED ? ERRORED : TERMINATED;
-  setAnswer(lanes, fn, args, status, answer.v);
+  setAnswer(
+    ownLanes,
+    heldAnswer === undefined ? held : null,
+    fn,
+    args,
+    status,
+    answer.v,
+  );
   return answer;
 }
 
 function setAnswer(
-  lanes: Lanes,
+  ownLanes: Lanes,
+  held: HeldLaneStorage | null,
   fn: Function,
   args: Args,
   status: 1 | 2,
   value: mixed,
 ): void {
-  let remaining = lanes;
+  let remaining = ownLanes;
   while (remaining !== NoLanes) {
     const index = pickArbitraryLaneIndex(remaining);
     remaining &= ~(1 << index);
     keepAnswer(getLaneStorage(index), fn, args, status, value);
   }
+  for (let node = held; node !== null; node = node.next) {
+    keepAnswer(node.storage, fn, args, status, value);
+  }
 }
 
 export const ClientCache: ClientCacheDispatcher = {
   getAnswer(fn: Function, args: Args): CacheNode<mixed> | void {
-    return getAnswer(getWorkInProgressRootRenderLanes(), fn, args);
+    return getAnswer(
+      getOwnLanesInRender(),
+      getHeldLaneStorageInRender(),
+      fn,
+      args,
+    );
   },
   setAnswer(fn: Function, args: Args, status: 1 | 2, value: mixed): void {
-    setAnswer(getWorkInProgressRootRenderLanes(), fn, args, status, value);
+    setAnswer(
+      getOwnLanesInRender(),
+      getHeldLaneStorageInRender(),
+      fn,
+      args,
+      status,
+      value,
+    );
   },
 };
 
@@ -185,10 +229,10 @@ function claimLaneOutsideRender(): Lane {
 
 const ClientCacheOutsideRender: ClientCacheDispatcher = {
   getAnswer(fn: Function, args: Args): CacheNode<mixed> | void {
-    return getAnswer(claimLaneOutsideRender(), fn, args);
+    return getAnswer(claimLaneOutsideRender(), null, fn, args);
   },
   setAnswer(fn: Function, args: Args, status: 1 | 2, value: mixed): void {
-    setAnswer(claimLaneOutsideRender(), fn, args, status, value);
+    setAnswer(claimLaneOutsideRender(), null, fn, args, status, value);
   },
 };
 

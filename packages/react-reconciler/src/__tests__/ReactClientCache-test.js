@@ -21,6 +21,8 @@ let cacheSignal;
 let use;
 let useState;
 let startTransition;
+let Suspense;
+let Activity;
 
 let pendingTexts;
 let fetchText;
@@ -44,6 +46,8 @@ describe('ReactClientCache', () => {
     use = React.use;
     useState = React.useState;
     startTransition = React.startTransition;
+    Suspense = React.Suspense;
+    Activity = React.Activity;
 
     // Async cached helper: logs whenever a call misses the cache.
     pendingTexts = new Map();
@@ -284,6 +288,242 @@ describe('ReactClientCache', () => {
     expect(root).toMatchRenderedOutput('A1');
   });
 
+  // @gate !disableClientCache
+  it('retries a suspended boundary with the cache from the commit that showed its fallback', async () => {
+    const root = ReactNoop.createRoot();
+    await act(() => {
+      root.render(
+        <Suspense fallback="Loading">
+          <AsyncText text="A" />
+        </Suspense>,
+      );
+    });
+    assertLog(['Fetch A']);
+    expect(root).toMatchRenderedOutput('Loading');
+
+    await act(() => resolveText('A'));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+  });
+
+  // @gate !disableClientCache
+  it('shares a held cache across sibling Suspense boundaries suspended in the same commit', async () => {
+    const gate = createGate();
+    const root = ReactNoop.createRoot();
+    await act(() => {
+      root.render(
+        <>
+          <Suspense fallback="(Loading 1)">
+            <Gate promise={gate.promise} />
+            <Value id="X" />
+          </Suspense>
+          <Suspense fallback="(Loading 2)">
+            <Gate promise={gate.promise} />
+            <Value id="X" />
+          </Suspense>
+        </>,
+      );
+    });
+    // Even though no cached function ran before the fallbacks committed, both
+    // boundaries captured the same eagerly created lane storage.
+    expect(takeComputes()).toEqual(['Compute X1']);
+    expect(root).toMatchRenderedOutput('(Loading 1)(Loading 2)');
+
+    await act(() => gate.open());
+    // Computed once regardless of how prerenders and retries were scheduled.
+    expect(takeComputes()).toEqual([]);
+    expect(root).toMatchRenderedOutput('X1X1');
+  });
+
+  // @gate !disableClientCache
+  it('preserves a Suspense boundary held cache across subsequent commits while still suspended', async () => {
+    const gate = createGate();
+    function App({label}) {
+      return (
+        <>
+          {label}
+          <Suspense fallback="(Loading)">
+            <Value id="X" />
+            <Gate promise={gate.promise} />
+          </Suspense>
+        </>
+      );
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App label="a" />));
+    // The second render prerenders the suspended content behind the fallback.
+    assertLog(['Compute X1', 'Render X1', 'Render X1']);
+    expect(root).toMatchRenderedOutput('a(Loading)');
+
+    // Subsequent commits re-render the boundary, which suspends again while
+    // retaining its original held storage.
+    await act(() => root.render(<App label="b" />));
+    expect(takeComputes()).toEqual([]);
+    await act(() => root.render(<App label="c" />));
+    expect(takeComputes()).toEqual([]);
+    expect(root).toMatchRenderedOutput('c(Loading)');
+
+    await act(() => gate.open());
+    assertLog(['Render X1']);
+    expect(root).toMatchRenderedOutput('cX1');
+  });
+
+  // @gate !disableClientCache
+  it('releases a Suspense boundary held cache once its content commits', async () => {
+    const gate = createGate();
+    function App({version}) {
+      return (
+        <Suspense fallback="(Loading)">
+          <Value key={version} id="X" />
+          <Gate promise={gate.promise} />
+        </Suspense>
+      );
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App version={1} />));
+    expect(takeComputes()).toEqual(['Compute X1']);
+    await act(() => gate.open());
+    expect(takeComputes()).toEqual([]);
+    expect(root).toMatchRenderedOutput('X1');
+
+    // Now that the boundary has revealed, a subsequent transition recomputes.
+    await act(() => {
+      startTransition(() => root.render(<App version={2} />));
+    });
+    assertLog(['Compute X2', 'Render X2']);
+    expect(root).toMatchRenderedOutput('X2');
+  });
+
+  // @gate !disableClientCache
+  it('uses the render lane cache inside a suspended boundary during a new update, then retries with the held cache', async () => {
+    const gate = createGate();
+    function App({showOutside}) {
+      return (
+        <>
+          {showOutside ? <Value id="X" /> : null}
+          <Suspense fallback="(Loading)">
+            <Value id="X" />
+            <Gate promise={gate.promise} />
+            {showOutside ? 'inside' : null}
+          </Suspense>
+        </>
+      );
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App showOutside={false} />));
+    assertLog(['Compute X1', 'Render X1', 'Render X1']);
+    expect(root).toMatchRenderedOutput('(Loading)');
+
+    // A later transition computes a fresh value outside the boundary, and reads
+    // that same value inside it during the transition render.
+    await act(() => {
+      startTransition(() => root.render(<App showOutside={true} />));
+    });
+    assertLog(['Compute X2', 'Render X2', 'Render X2']);
+    expect(root).toMatchRenderedOutput('X2(Loading)');
+
+    // Once that commit lands, the retry reads the boundary's held cache.
+    await act(() => gate.open());
+    assertLog(['Render X1']);
+    expect(root).toMatchRenderedOutput('X2X1inside');
+  });
+
+  // @gate !disableClientCache
+  it('isolates hidden Activity cache entries from visible renders', async () => {
+    function App({showOutside}) {
+      return (
+        <>
+          {showOutside ? <Value id="H" /> : null}
+          <Activity mode="hidden">
+            <Value id="H" />
+          </Activity>
+        </>
+      );
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App showOutside={false} />));
+    assertLog(['Compute H1', 'Render H1']);
+
+    await act(() => {
+      startTransition(() => root.render(<App showOutside={true} />));
+    });
+    // The hidden Activity continues reading from its own dedicated storage.
+    assertLog(['Compute H2', 'Render H2', 'Render H1']);
+    expect(root).toMatchRenderedOutput('H2');
+  });
+
+  // @gate !disableClientCache
+  it('reuses hidden Activity cache entries when revealed', async () => {
+    function App({mode}) {
+      return (
+        <Activity mode={mode}>
+          <Value id="H" />
+        </Activity>
+      );
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App mode="hidden" />));
+    assertLog(['Compute H1', 'Render H1']);
+
+    await act(() => {
+      startTransition(() => root.render(<App mode="visible" />));
+    });
+    assertLog(['Render H1']);
+    expect(root).toMatchRenderedOutput('H1');
+  });
+
+  // @gate !disableClientCache
+  it('releases hidden Activity storage once the content commits visible', async () => {
+    function App({mode, version}) {
+      return (
+        <Activity mode={mode}>
+          <Value key={version} id="H" />
+        </Activity>
+      );
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App mode="hidden" version={1} />));
+    assertLog(['Compute H1', 'Render H1']);
+    await act(() => {
+      startTransition(() => root.render(<App mode="visible" version={1} />));
+    });
+    assertLog(['Render H1']);
+
+    await act(() => {
+      startTransition(() => root.render(<App mode="visible" version={2} />));
+    });
+    assertLog(['Compute H2', 'Render H2']);
+    expect(root).toMatchRenderedOutput('H2');
+  });
+
+  // @gate !disableClientCache
+  it('preserves hidden Activity cache entries when a reveal suspends onto a fallback', async () => {
+    const gate = createGate();
+    function App({mode, gated}) {
+      return (
+        <Suspense fallback="(Loading)">
+          <Activity mode={mode}>
+            {gated ? <Gate promise={gate.promise} /> : null}
+            <Value key={gated ? 'gated' : 'ungated'} id="H" />
+          </Activity>
+        </Suspense>
+      );
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App mode="hidden" gated={false} />));
+    assertLog(['Compute H1', 'Render H1']);
+
+    // Reveal the Activity and suspend before the cached call so the outer
+    // Suspense boundary commits its fallback.
+    await act(() => root.render(<App mode="visible" gated={true} />));
+    expect(takeComputes()).toEqual([]);
+    expect(root).toMatchRenderedOutput('(Loading)');
+
+    await act(() => gate.open());
+    expect(takeComputes()).toEqual([]);
+    expect(root).toMatchRenderedOutput('H1');
+  });
+
   it('releases a sync update cache upon commit, even within the same event', async () => {
     const root = ReactNoop.createRoot();
     await act(() => {
@@ -335,6 +575,157 @@ describe('ReactClientCache', () => {
     await act(() => resume());
     assertLog(['Render A1']);
     expect(root).toMatchRenderedOutput('A1');
+  });
+
+  // @gate !disableClientCache
+  it('uses each Suspense boundary own held cache when multiple boundaries retry in one render', async () => {
+    const gate = createGate();
+    // Reuse the first boundary element so the second commit bails out of it.
+    const first = (
+      <Suspense fallback="(Loading 1)">
+        <Value id="X" label="first" />
+        <Gate promise={gate.promise} />
+      </Suspense>
+    );
+    function App({second}) {
+      return (
+        <>
+          {second ? (
+            <Suspense fallback="(Loading 2)">
+              <Value id="X" label="second" />
+              <Gate promise={gate.promise} />
+            </Suspense>
+          ) : null}
+          {first}
+        </>
+      );
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App second={false} />));
+    expect(takeComputes()).toEqual(['Compute X1']);
+
+    // A later commit suspends a second boundary with its own fresh cache.
+    await act(() => root.render(<App second={true} />));
+    expect(takeComputes()).toEqual(['Compute X2']);
+    expect(root).toMatchRenderedOutput('(Loading 2)(Loading 1)');
+
+    // One promise pings both boundaries; each reads its own held cache.
+    await act(() => gate.open());
+    expect(takeComputes()).toEqual([]);
+    expect(root).toMatchRenderedOutput('X2X1');
+  });
+
+  // @gate !disableClientCache
+  it('does not leak a retrying boundary held cache into lane storage for other roots', async () => {
+    const gate = createGate();
+    function After() {
+      Scheduler.log('After');
+      return 'after';
+    }
+    const rootA = ReactNoop.createRoot();
+    const rootB = ReactNoop.createRoot();
+    await act(() =>
+      rootA.render(
+        <Suspense fallback="(Loading)">
+          <Value id="X" />
+          <Gate promise={gate.promise} />
+          <After />
+        </Suspense>,
+      ),
+    );
+    expect(takeComputes()).toEqual(['Compute X1']);
+
+    // Start the retry and pause after it reads from its held cache.
+    gate.open();
+    await waitFor(['Render X1']);
+
+    // An update on another root while the retry lane is pending should not
+    // observe the boundary's held entry.
+    ReactNoop.flushSync(() => rootB.render(<Value id="X" label="other" />));
+    assertLog(['Compute X2', 'Render other X2']);
+
+    await act(() => {});
+    expect(takeComputes()).toEqual([]);
+    expect(rootA).toMatchRenderedOutput('X1after');
+  });
+
+  // @gate !disableClientCache
+  it('checks an inner suspended boundary held cache before an outer hidden Activity cache', async () => {
+    const gate = createGate();
+    function App({mode, version}) {
+      return (
+        <Activity mode={mode}>
+          <Value key={version} id="X" label="outside" />
+          <Suspense fallback="(Loading)">
+            <Value id="X" label="inside" />
+            <Gate promise={gate.promise} />
+          </Suspense>
+        </Activity>
+      );
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App mode="visible" version={1} />));
+    expect(takeComputes()).toEqual(['Compute X1']);
+    expect(root).toMatchRenderedOutput('X1(Loading)');
+
+    // Hide the Activity so the outer content writes a new entry into its hidden
+    // storage. The suspended inner boundary still reads its own held entry first.
+    await act(() => root.render(<App mode="hidden" version={2} />));
+    const log = Scheduler.unstable_clearLog();
+    expect(log).toContain('Compute X2');
+    expect(log).toContain('Render outside X2');
+    expect(log).toContain('Render inside X1');
+    expect(log).not.toContain('Render inside X2');
+  });
+
+  // @gate !disableClientCache
+  it('seeds a hidden Activity cache miss from a pending transition', async () => {
+    const gate = createGate();
+    const rootA = ReactNoop.createRoot();
+    const rootB = ReactNoop.createRoot();
+    await act(() => {
+      startTransition(() => {
+        rootA.render(
+          <>
+            <Value id="H" />
+            <Gate promise={gate.promise} />
+          </>,
+        );
+      });
+    });
+    expect(takeComputes()).toEqual(['Compute H1']);
+
+    // While the transition is still pending, hidden content hits its entry on a
+    // miss.
+    await act(() =>
+      rootB.render(
+        <Activity mode="hidden">
+          <Value id="H" />
+        </Activity>,
+      ),
+    );
+    assertLog(['Render H1']);
+  });
+
+  // @gate !disableClientCache
+  it('preserves hidden Activity storage when it suspends during the render that first hides it', async () => {
+    const gate = createGate();
+    const root = ReactNoop.createRoot();
+    // The inner Activity is mounted hidden during the outer Activity's prerender.
+    await act(() =>
+      root.render(
+        <Activity mode="hidden">
+          <Activity mode="hidden">
+            <Value id="H" />
+            <Gate promise={gate.promise} />
+          </Activity>
+        </Activity>,
+      ),
+    );
+    expect(takeComputes()).toEqual(['Compute H1']);
+
+    await act(() => gate.open());
+    expect(takeComputes()).toEqual([]);
   });
 
   // @gate !disableClientCache
@@ -656,6 +1047,53 @@ describe('ReactClientCache', () => {
     });
     assertLog(['Compute B1', 'Render B1']);
     expect(root).toMatchRenderedOutput('B1');
+  });
+
+  // @gate !disableClientCache
+  it('does not copy a cache hit from one enclosing holder into another', async () => {
+    const first = createGate();
+    const second = createGate();
+    const reads = {hidden: false, second: false, first: false};
+    function MaybeValue({label}) {
+      return reads[label] ? <Value id="K" label={label} /> : null;
+    }
+    function App({mode}) {
+      return (
+        <>
+          <Suspense fallback="(1)">
+            <MaybeValue label="first" />
+            <Gate promise={first.promise} />
+          </Suspense>
+          <Activity mode={mode}>
+            <MaybeValue label="hidden" />
+            <Suspense fallback="(2)">
+              <MaybeValue label="second" />
+              <Gate promise={second.promise} />
+            </Suspense>
+          </Activity>
+        </>
+      );
+    }
+    const root = ReactNoop.createRoot();
+    // Both boundaries suspend in the same commit, so they share a held storage.
+    await act(() => root.render(<App mode="visible" />));
+    expect(takeComputes()).toEqual([]);
+    expect(root).toMatchRenderedOutput('(1)(2)');
+
+    // Hide the Activity. Its content populates its own hidden storage, and the
+    // second Suspense boundary reads that entry without copying it into the
+    // storage it shares with the first boundary.
+    reads.hidden = true;
+    reads.second = true;
+    await act(() => root.render(<App mode="hidden" />));
+    const log = Scheduler.unstable_clearLog();
+    expect(log).toContain('Compute K1');
+    expect(log).toContain('Render second K1');
+
+    // Consequently, retrying the first boundary does not see K1 and recomputes.
+    reads.first = true;
+    await act(() => first.open());
+    assertLog(['Compute K2', 'Render first K2']);
   });
 
   // @gate !disableClientCache

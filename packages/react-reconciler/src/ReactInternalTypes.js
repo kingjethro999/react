@@ -468,8 +468,10 @@ export type UnitCacheHooks = {
   ) => T,
 };
 
-// Per-lane storage managed by the renderer. Consumers key their entries using
-// a private object or function key.
+// Per-lane storage managed by the renderer (also used by hidden Activity
+// content and held by suspended/dehydrated boundaries across retries and
+// hydration). Consumers key their entries using a private object or function
+// key.
 export type LaneStorage = WeakMap<Object, any>;
 
 // Dispatcher used by `React.cache` on the client to look up and store cached

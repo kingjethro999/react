@@ -12,6 +12,7 @@ import type {Lanes} from './ReactFiberLane';
 import type {Transition} from 'react/src/ReactStartTransition';
 import type {TracingMarkerInstance} from './ReactFiberTracingMarkerComponent';
 import type {RetryQueue} from './ReactFiberSuspenseComponent';
+import type {HeldLaneStorage} from './ReactFiberLaneStorage';
 
 type OffscreenMode = 'hidden' | 'unstable-defer-without-hiding' | 'visible';
 
@@ -42,6 +43,10 @@ export type OffscreenState = {
   // lane is left out if the tree is revealed while that action is still
   // running. See getDeferredAction.
   deferredAction: Thenable<void> | null,
+  // Held lane storage while hidden (either a suspended Suspense boundary's
+  // captured storage or hidden Activity content's own storage). Released when
+  // the content commits visible.
+  laneStorage: HeldLaneStorage | null,
 };
 
 export type OffscreenQueue = {

@@ -58,6 +58,7 @@ import {
   enableViewTransition,
   enableGestureTransition,
   enableDefaultTransitionIndicator,
+  disableClientCache,
 } from 'shared/ReactFeatureFlags';
 import {resetOwnerStackLimit} from 'shared/ReactOwnerStackReset';
 import ReactSharedInternals from 'shared/ReactSharedInternals';
@@ -265,6 +266,10 @@ import {
   ContextOnlyDispatcher,
 } from './ReactFiberHooks';
 import {DefaultAsyncDispatcher} from './ReactFiberAsyncDispatcher';
+import {
+  trackRootForLaneStorage,
+  finishLaneStorageCommit,
+} from './ReactFiberLaneStorage';
 import {
   createCapturedValueAtFiber,
   type CapturedValue,
@@ -1759,6 +1764,9 @@ function isRenderConsistentWithExternalStores(finishedWork: Fiber): boolean {
 
 function markRootUpdated(root: FiberRoot, updatedLanes: Lanes) {
   _markRootUpdated(root, updatedLanes);
+  if (!disableClientCache) {
+    trackRootForLaneStorage(root);
+  }
 
   if (enableInfiniteRenderLoopDetection) {
     // Check for recursive updates
@@ -4144,6 +4152,10 @@ function flushLayoutEffects(): void {
       pendingDelayedCommitReason === ABORTED_VIEW_TRANSITION_COMMIT,
       workInProgressUpdateTask,
     );
+  }
+
+  if (!disableClientCache) {
+    finishLaneStorageCommit();
   }
 
   pendingEffectsStatus = PENDING_AFTER_MUTATION_PHASE;

@@ -21,10 +21,27 @@ import ReactSharedInternals from 'shared/ReactSharedInternals';
 type BasicStateAction<S> = (S => S) | S;
 type Dispatch<A> = A => void;
 
+// In DEV, whether a function wrapped in `cache` on the client is running, so
+// that a hook it calls can say why it fails.
+let isCallingCachedFunctionInDEV = false;
+
+export function setIsCallingCachedFunctionInDEV(value: boolean): boolean {
+  const prev = isCallingCachedFunctionInDEV;
+  isCallingCachedFunctionInDEV = value;
+  return prev;
+}
+
 function resolveDispatcher() {
   const dispatcher = ReactSharedInternals.H;
   if (__DEV__) {
-    if (dispatcher === null) {
+    if (dispatcher === null && isCallingCachedFunctionInDEV) {
+      console.error(
+        'Hooks, including `use`, cannot be called inside a function wrapped ' +
+          'in `cache` on the client. A caller that gets a cached answer skips ' +
+          'the function, so its hooks would depend on whether the answer was ' +
+          'cached.',
+      );
+    } else if (dispatcher === null) {
       console.error(
         'Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for' +
           ' one of the following reasons:\n' +

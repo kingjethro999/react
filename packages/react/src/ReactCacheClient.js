@@ -36,11 +36,13 @@ function noopCache<A: Iterable<mixed>, T>(fn: (...A) => T): (...A) => T {
 function clientCache<A: Iterable<mixed>, T>(fn: (...A) => T): (...A) => T {
   return function () {
     const asyncDispatcher = ReactSharedInternals.A;
-    // Only client renderers install `clientCache`. Outside a render, or when
-    // rendering client components on the server (e.g. Fizz), calls pass through
-    // without caching.
+    // Inside a render, use the current renderer's async dispatcher (absent on
+    // server renderers like Fizz). Outside a render, use the shared client
+    // cache dispatcher on ReactSharedInternals.C.
     const dispatcher =
-      asyncDispatcher !== null ? asyncDispatcher.clientCache : undefined;
+      asyncDispatcher !== null
+        ? asyncDispatcher.clientCache
+        : ReactSharedInternals.C;
     if (dispatcher == null) {
       // $FlowFixMe[incompatible-type]: We don't want to use rest arguments since we transpile the code.
       return fn.apply(null, arguments);

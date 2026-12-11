@@ -83,6 +83,7 @@ import {peekEntangledActionLane} from './ReactFiberAsyncAction';
 
 import noop from 'shared/noop';
 import reportGlobalError from 'shared/reportGlobalError';
+import {endLaneStorageEvent} from './ReactFiberLaneStorage';
 
 import {
   startIsomorphicDefaultIndicatorIfNeeded,
@@ -315,6 +316,9 @@ function processRootScheduleInMicrotask() {
     currentEventTransitionLane = NoLane;
     startDefaultTransitionIndicatorIfNeeded();
   }
+
+  // Release any lane storage that was only pinned for the current event.
+  endLaneStorageEvent();
 }
 
 function startDefaultTransitionIndicatorIfNeeded() {

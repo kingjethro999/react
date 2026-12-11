@@ -15,15 +15,18 @@
 // it invokes the wrapped function and writes the result (or thrown error /
 // thenable) back. Thrown thenables are cached only until they settle.
 //
-// During a render, lookups check the storage of every lane being rendered. New
-// results are written to all of those lanes, and hits are copied to any
-// rendered lane that doesn't have the entry yet.
+// Lookups check the caller's own lanes first, then fall back to any other lane
+// that currently has storage so pending work can share cached results across
+// lanes and roots. New results are written to all of the caller's own lanes,
+// and hits are copied to any own lane that doesn't have the entry yet.
 
 import type {ClientCacheDispatcher, LaneStorage} from './ReactInternalTypes';
-import type {Lanes} from './ReactFiberLane';
+import type {Lane, Lanes} from './ReactFiberLane';
 import type {CacheNode} from 'shared/ReactCacheNode';
 import type {Thenable} from 'shared/ReactTypes';
 
+import {disableClientCache} from 'shared/ReactFeatureFlags';
+import ReactSharedInternals from 'shared/ReactSharedInternals';
 import {
   UNTERMINATED,
   TERMINATED,
@@ -33,8 +36,16 @@ import {
   peekChildCacheNode,
 } from 'shared/ReactCacheNode';
 import {NoLanes, pickArbitraryLaneIndex} from './ReactFiberLane';
-import {peekLaneStorage, getLaneStorage} from './ReactFiberLaneStorage';
-import {getWorkInProgressRootRenderLanes} from './ReactFiberWorkLoop';
+import {
+  peekLaneStorage,
+  getLaneStorage,
+  getLanesWithStorage,
+  keepLaneStorageUntilEventEnds,
+} from './ReactFiberLaneStorage';
+import {
+  getWorkInProgressRootRenderLanes,
+  requestLaneOutsideRender,
+} from './ReactFiberWorkLoop';
 
 type Args = $ReadOnlyArray<mixed>;
 
@@ -123,14 +134,20 @@ function getAnswer(
   fn: Function,
   args: Args,
 ): CacheNode<mixed> | void {
-  const answer = findAnswerInLanes(lanes, fn, args);
-  if (answer !== undefined && (lanes & (lanes - 1)) !== NoLanes) {
-    // When rendering multiple lanes at once, ensure every rendered lane has a
-    // copy of the entry so it remains available if one lane commits or retries
-    // independently.
-    const status = answer.s === ERRORED ? ERRORED : TERMINATED;
-    setAnswer(lanes, fn, args, status, answer.v);
+  let answer = findAnswerInLanes(lanes, fn, args);
+  if (answer !== undefined && (lanes & (lanes - 1)) === NoLanes) {
+    // Fast path: rendering a single lane and it already has the entry.
+    return answer;
   }
+  if (answer === undefined) {
+    // Pending work on another lane may already have computed this entry.
+    answer = findAnswerInLanes(getLanesWithStorage() & ~lanes, fn, args);
+    if (answer === undefined) {
+      return undefined;
+    }
+  }
+  const status = answer.s === ERRORED ? ERRORED : TERMINATED;
+  setAnswer(lanes, fn, args, status, answer.v);
   return answer;
 }
 
@@ -157,3 +174,51 @@ export const ClientCache: ClientCacheDispatcher = {
     setAnswer(getWorkInProgressRootRenderLanes(), fn, args, status, value);
   },
 };
+
+// Outside a render, claim the lane an update scheduled right here would take
+// and pin its storage until the event ends so the resulting render shares it.
+function claimLaneOutsideRender(): Lane {
+  const lane = requestLaneOutsideRender();
+  keepLaneStorageUntilEventEnds(lane);
+  return lane;
+}
+
+const ClientCacheOutsideRender: ClientCacheDispatcher = {
+  getAnswer(fn: Function, args: Args): CacheNode<mixed> | void {
+    return getAnswer(claimLaneOutsideRender(), fn, args);
+  },
+  setAnswer(fn: Function, args: Args, status: 1 | 2, value: mixed): void {
+    setAnswer(claimLaneOutsideRender(), fn, args, status, value);
+  },
+};
+
+if (!disableClientCache) {
+  // Multiple client renderers can coexist on the same page. Chain their
+  // outside-render dispatchers so calls outside a render read and write across
+  // all of them.
+  const previous = ReactSharedInternals.C;
+  if (previous === null) {
+    ReactSharedInternals.C = ClientCacheOutsideRender;
+  } else {
+    ReactSharedInternals.C = {
+      getAnswer(fn: Function, args: Args): CacheNode<mixed> | void {
+        const myAnswer = ClientCacheOutsideRender.getAnswer(fn, args);
+        const prevAnswer = previous.getAnswer(fn, args);
+        const answer = myAnswer !== undefined ? myAnswer : prevAnswer;
+        if (answer !== undefined) {
+          const status = answer.s === ERRORED ? ERRORED : TERMINATED;
+          if (myAnswer === undefined) {
+            ClientCacheOutsideRender.setAnswer(fn, args, status, answer.v);
+          } else if (prevAnswer === undefined) {
+            previous.setAnswer(fn, args, status, answer.v);
+          }
+        }
+        return answer;
+      },
+      setAnswer(fn: Function, args: Args, status: 1 | 2, value: mixed): void {
+        ClientCacheOutsideRender.setAnswer(fn, args, status, value);
+        previous.setAnswer(fn, args, status, value);
+      },
+    };
+  }
+}

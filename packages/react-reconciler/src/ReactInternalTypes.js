@@ -473,7 +473,7 @@ export type UnitCacheHooks = {
 export type LaneStorage = WeakMap<Object, any>;
 
 // Dispatcher used by `React.cache` on the client to look up and store cached
-// results during a render.
+// results both during and outside a render.
 export type ClientCacheDispatcher = {
   // Looks up the cached entry for `fn` and `args`, or returns undefined on a
   // cache miss.

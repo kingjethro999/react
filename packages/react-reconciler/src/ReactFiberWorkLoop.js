@@ -869,6 +869,21 @@ export function requestUpdateLane(fiber: Fiber): Lane {
   return eventPriorityToLane(priority);
 }
 
+// Returns the lane that an update scheduled at the current point outside a
+// render would receive, so outside-render work (like `cache()` calls in event
+// handlers) can share that lane's storage. Inside `startGestureTransition`,
+// this returns GestureLane.
+export function requestLaneOutsideRender(): Lane {
+  const transition = requestCurrentTransition();
+  if (transition !== null) {
+    if (enableGestureTransition && transition.gesture) {
+      return GestureLane;
+    }
+    return requestTransitionLane(transition);
+  }
+  return eventPriorityToLane(resolveUpdatePriority());
+}
+
 export function requestDeferredLane(): Lane {
   if (workInProgressDeferredLane === NoLane) {
     // If there are multiple useDeferredValue hooks in the same render, the

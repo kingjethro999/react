@@ -126,6 +126,48 @@ describe('ReactClientCache', () => {
     expect(root).toMatchRenderedOutput('AA');
   });
 
+  // @gate !disableClientCache
+  it('shares a cache call inside startTransition with the resulting render', async () => {
+    let setId;
+    function App() {
+      const [id, _setId] = useState(null);
+      setId = _setId;
+      return id === null ? null : <Value id={id} />;
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App />));
+    assertLog([]);
+
+    await act(() => {
+      startTransition(() => {
+        computeValue('B');
+        setId('B');
+      });
+    });
+    assertLog(['Compute B1', 'Render B1']);
+    expect(root).toMatchRenderedOutput('B1');
+  });
+
+  it('does not share an urgent call outside startTransition with a subsequent transition', async () => {
+    let setId;
+    function App() {
+      const [id, _setId] = useState(null);
+      setId = _setId;
+      return id === null ? null : <Value id={id} />;
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App />));
+
+    await act(() => {
+      computeValue('C');
+      startTransition(() => {
+        setId('C');
+      });
+    });
+    assertLog(['Compute C1', 'Compute C2', 'Render C2']);
+    expect(root).toMatchRenderedOutput('C2');
+  });
+
   it('recomputes in a subsequent transition', async () => {
     const root = ReactNoop.createRoot();
     await act(() => {
@@ -142,6 +184,66 @@ describe('ReactClientCache', () => {
     });
     assertLog(['Compute A2', 'Render A2']);
     expect(root).toMatchRenderedOutput('A2');
+  });
+
+  // @gate !disableClientCache
+  it('reuses cached entries from another transition that is still pending', async () => {
+    // Use two roots so the transitions render independently while sharing
+    // lane storage.
+    const rootA = ReactNoop.createRoot();
+    const rootB = ReactNoop.createRoot();
+
+    await act(() => {
+      startTransition(() => {
+        rootA.render(<AsyncText text="A" />);
+      });
+    });
+    assertLog(['Fetch A']);
+    expect(rootA).toMatchRenderedOutput(null);
+
+    // The first transition is still pending, so the second transition hits its
+    // cached promise on a miss.
+    await act(() => {
+      startTransition(() => {
+        rootB.render(<AsyncText text="A" />);
+      });
+    });
+    assertLog([]);
+
+    await act(() => resolveText('A'));
+    assertLog(['A', 'A']);
+    expect(rootA).toMatchRenderedOutput('A');
+    expect(rootB).toMatchRenderedOutput('A');
+  });
+
+  // @gate !disableClientCache
+  it('shares a cache across concurrent async actions until all of them finish', async () => {
+    let finishFirstAction;
+    await act(() => {
+      startTransition(async () => {
+        computeValue('A');
+        await new Promise(resolve => {
+          finishFirstAction = resolve;
+        });
+      });
+    });
+    assertLog(['Compute A1']);
+
+    // Concurrent async actions share an entangled lane, and therefore its cache.
+    await act(() => {
+      startTransition(async () => {
+        computeValue('A');
+      });
+    });
+    assertLog([]);
+
+    await act(() => finishFirstAction());
+    await act(() => {
+      startTransition(() => {
+        computeValue('A');
+      });
+    });
+    assertLog(['Compute A2']);
   });
 
   // @gate !disableClientCache
@@ -205,6 +307,34 @@ describe('ReactClientCache', () => {
     expect(takeComputes()).toEqual(['Compute X1']);
     expect(rootA).toMatchRenderedOutput('X1');
     expect(rootB).toMatchRenderedOutput('X1');
+  });
+
+  // @gate !disableClientCache
+  it('shares a cache call made before an await with an update scheduled after it in an async action', async () => {
+    let setId;
+    function App() {
+      const [id, _setId] = useState(null);
+      setId = _setId;
+      return id === null ? null : <Value id={id} />;
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App />));
+
+    let resume;
+    await act(() => {
+      startTransition(async () => {
+        computeValue('A');
+        await new Promise(resolve => {
+          resume = resolve;
+        });
+        startTransition(() => setId('A'));
+      });
+    });
+    assertLog(['Compute A1']);
+
+    await act(() => resume());
+    assertLog(['Render A1']);
+    expect(root).toMatchRenderedOutput('A1');
   });
 
   // @gate !disableClientCache
@@ -320,6 +450,29 @@ describe('ReactClientCache', () => {
     expect(root).toMatchRenderedOutput('U2');
   });
 
+  // @gate !disableClientCache
+  it('reuses cached entries from an urgent update still pending on another root', async () => {
+    const rootA = ReactNoop.createRoot();
+    const rootB = ReactNoop.createRoot();
+    // A default-lane update that suspends without a Suspense boundary stays
+    // pending on rootA.
+    await act(() =>
+      rootA.render(
+        <>
+          <Value id="U" />
+          <Gate promise={createGate().promise} />
+        </>,
+      ),
+    );
+    expect(takeComputes()).toEqual(['Compute U1']);
+
+    await act(() => {
+      ReactNoop.flushSync(() => rootB.render(<Value id="U" />));
+    });
+    assertLog(['Render U1']);
+    expect(rootB).toMatchRenderedOutput('U1');
+  });
+
   // Leaves a transition pending on `stuckRoot` with "X" cached, then cycles
   // through the remaining transition lanes on a separate root so the next
   // transition wraps around and lands in the same lane as the stuck one.
@@ -358,6 +511,151 @@ describe('ReactClientCache', () => {
       startTransition(() => root.render(<Value key="again" id="X" />));
     });
     expect(takeComputes()).toEqual(['Compute X2']);
+  });
+
+  // @gate !disableClientCache
+  it('shares an outside-render cache call with pending work in the same lane', async () => {
+    const root = ReactNoop.createRoot();
+    await landNextTransitionInStuckLane(root);
+
+    await act(() => {
+      startTransition(() => {
+        computeValue('Y');
+        root.render(
+          <>
+            <Value id="X" />
+            <Value id="Y" />
+          </>,
+        );
+      });
+    });
+    // The lane's storage contains both the stuck transition's "X" and the
+    // event handler's "Y".
+    expect(takeComputes()).toEqual(['Compute Y2']);
+    expect(root).toMatchRenderedOutput('X1Y2');
+  });
+
+  // @gate !disableClientCache
+  it('shares a lane cache with another root updated in the same lane', async () => {
+    const stuckRoot = ReactNoop.createRoot();
+    const otherRoot = ReactNoop.createRoot();
+    await landNextTransitionInStuckLane(stuckRoot);
+
+    await act(() => {
+      startTransition(() => {
+        otherRoot.render(<Value id="X" label="other" />);
+        stuckRoot.render(<Value id="X" label="stuck" />);
+      });
+    });
+    // Both roots have work pending on this lane, so they share its storage.
+    expect(Scheduler.unstable_clearLog()).toEqual([
+      'Render other X1',
+      'Render stuck X1',
+    ]);
+  });
+
+  // @gate !disableClientCache
+  it('shares a pending transition entry with another root rendered first by a later transition', async () => {
+    const stuckRoot = ReactNoop.createRoot();
+    const otherRoot = ReactNoop.createRoot();
+    await act(() => {
+      startTransition(() =>
+        stuckRoot.render(
+          <>
+            <Value id="X" />
+            <Gate promise={createGate().promise} />
+          </>,
+        ),
+      );
+    });
+    expect(takeComputes()).toEqual(['Compute X1']);
+    await act(() => {
+      startTransition(() => {
+        otherRoot.render(<Value id="X" label="other" />);
+        stuckRoot.render(<Value id="X" label="stuck" />);
+      });
+    });
+    expect(Scheduler.unstable_clearLog()).toEqual([
+      'Render other X1',
+      'Render stuck X1',
+    ]);
+  });
+
+  // @gate !disableClientCache
+  it('releases a transition lane claimed outside a render when no update is scheduled', async () => {
+    const stuck = createGate();
+    let setLabel;
+    function App({isStuck}) {
+      const [label, _setLabel] = useState('start');
+      setLabel = _setLabel;
+      return (
+        <>
+          {isStuck ? <Value id="S" /> : null}
+          {isStuck ? <Gate promise={stuck.promise} /> : null}
+          {label}
+        </>
+      );
+    }
+    const rootA = ReactNoop.createRoot();
+    const rootB = ReactNoop.createRoot();
+    await act(() => rootA.render(<App isStuck={false} />));
+
+    // A transition that suspends without a boundary keeps its lane and storage
+    // pending.
+    await act(() => {
+      startTransition(() => rootA.render(<App isStuck={true} />));
+    });
+    expect(takeComputes()).toEqual(['Compute S1']);
+    expect(rootA).toMatchRenderedOutput('start');
+
+    // Cycle through the remaining transition lanes so the next transition wraps
+    // around to the stuck lane.
+    for (let i = 0; i < 9; i++) {
+      await act(() => {
+        startTransition(() => rootB.render(i));
+      });
+    }
+    Scheduler.unstable_clearLog();
+
+    // Calling a cached function inside startTransition without scheduling an
+    // update claims the stuck lane for this event, then releases it at event end.
+    await act(() => {
+      startTransition(() => {
+        computeValue('S');
+      });
+    });
+    expect(takeComputes()).toEqual([]);
+
+    // The next event's transition receives a fresh lane and is not blocked by
+    // the stuck transition.
+    await act(() => {
+      startTransition(() => setLabel('next'));
+    });
+    Scheduler.unstable_clearLog();
+    expect(rootA).toMatchRenderedOutput('next');
+  });
+
+  // @gate !disableClientCache
+  it('preserves outside-render cache entries across a flushSync commit within the same event', async () => {
+    let setId;
+    function App() {
+      const [id, _setId] = useState(null);
+      setId = _setId;
+      return id === null ? null : <Value id={id} />;
+    }
+    const root = ReactNoop.createRoot();
+    const other = ReactNoop.createRoot();
+    await act(() => root.render(<App />));
+
+    await act(() => {
+      startTransition(() => {
+        computeValue('B');
+        ReactNoop.flushSync(() => other.render('other'));
+        setId('B');
+      });
+    });
+    assertLog(['Compute B1', 'Render B1']);
+    expect(root).toMatchRenderedOutput('B1');
   });
 
   // @gate !disableClientCache

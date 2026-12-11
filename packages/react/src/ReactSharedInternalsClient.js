@@ -31,9 +31,8 @@ export type SharedStateClient = {
   T: null | Transition, // ReactCurrentBatchConfig for Transitions
   S: null | onStartTransitionFinish,
   G: null | onStartGestureTransitionFinish,
-  onStoreWrite?: (ReactStore<any, any>, any, null | (any => any)) => void,
-  // True while invoking a queued non-transition useActionState callback.
-  isInQueuedAction?: boolean,
+  // Client renderers track writes made before a store has an owner.
+  onStoreWrite?: (ReactStore<any, any>) => void,
 
   // DEV-only
 

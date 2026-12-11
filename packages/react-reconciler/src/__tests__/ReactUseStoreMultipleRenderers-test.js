@@ -107,7 +107,6 @@ describe('ReactUseStoreMultipleRenderers', () => {
     assertLog(['Reader: 2']);
     expect(root).toMatchRenderedOutput('Reader: 2');
     expect(store._committed).toBe(store._transition);
-    expect(store._sync).toBe(store._committed);
   }
 
   // @gate enableStore

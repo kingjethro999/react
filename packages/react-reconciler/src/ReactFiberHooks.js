@@ -2294,7 +2294,7 @@ function dispatchActionState<S, P>(
     // There are no pending actions; this is the first one. We can run
     // it immediately.
     actionNode.next = actionQueue.pending = actionNode;
-    runActionStateAction(actionQueue, actionNode, false);
+    runActionStateAction(actionQueue, actionNode);
   } else {
     // There's already an action running. Add to the queue.
     const first = last.next;
@@ -2306,7 +2306,6 @@ function dispatchActionState<S, P>(
 function runActionStateAction<S, P>(
   actionQueue: ActionStateQueue<S, P>,
   node: ActionStateQueueNode<S, P>,
-  wasQueued: boolean,
 ) {
   // `node.action` represents the action function at the time it was dispatched.
   // If this action was queued, it might be stale, i.e. it's not necessarily the
@@ -2394,20 +2393,7 @@ function runActionStateAction<S, P>(
   } else {
     // The original dispatch was not part of a transition.
     try {
-      let returnValue;
-      if (enableStore && wasQueued) {
-        // The result can still suspend. Keep unread writes in the urgent
-        // cache so a first reader can skip them along with the result.
-        const previous = ReactSharedInternals.isInQueuedAction;
-        ReactSharedInternals.isInQueuedAction = true;
-        try {
-          returnValue = action(prevState, payload);
-        } finally {
-          ReactSharedInternals.isInQueuedAction = previous;
-        }
-      } else {
-        returnValue = action(prevState, payload);
-      }
+      const returnValue = action(prevState, payload);
       handleActionReturnValue(actionQueue, node, returnValue);
     } catch (error) {
       onActionError(actionQueue, node, error);
@@ -2483,7 +2469,7 @@ function onActionSuccess<S, P>(
       last.next = next;
 
       // Run the next action.
-      runActionStateAction(actionQueue, next, true);
+      runActionStateAction(actionQueue, next);
     }
   }
 }

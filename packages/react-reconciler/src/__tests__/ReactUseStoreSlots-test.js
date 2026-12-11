@@ -128,7 +128,6 @@ it('updates both upcoming slots in dispatch order', async () => {
       store.update(i);
     }
     expect(store._committed).toBe(0);
-    expect(store._sync).toBe(50);
     expect(store._transition).toBe(50);
   });
   assertLog([50, 50]);
@@ -137,7 +136,6 @@ it('updates both upcoming slots in dispatch order', async () => {
     [50, 50],
   ]);
   expect(store._committed).toBe(store._transition);
-  expect(store._sync).toBe(store._committed);
 });
 
 // @gate enableStore
@@ -247,7 +245,6 @@ it('reads the committed slot after interruption under a bailed out HostRoot', as
     [2, 2],
   ]);
   expect(store._committed).toBe(store._transition);
-  expect(store._sync).toBe(store._committed);
 });
 
 // @gate enableStore
@@ -289,7 +286,6 @@ it('preserves the selection of a finished tree while another root commits', asyn
   ]);
   expect(store._committed).toBe(2);
   expect(store._committed).toBe(store._transition);
-  expect(store._sync).toBe(store._committed);
 });
 
 async function checkPriorities(interrupt) {
@@ -317,7 +313,6 @@ async function checkPriorities(interrupt) {
     ]);
   }
   expect(store._committed).toBe(store._transition);
-  expect(store._sync).toBe(store._committed);
 }
 
 // @gate enableStore
@@ -361,7 +356,6 @@ it('waits for both overlapping actions even when the first write had no reader',
     ['B', 'B'],
   ]);
   expect(store._committed).toBe(store._transition);
-  expect(store._sync).toBe(store._committed);
 });
 
 // @gate enableStore
@@ -677,7 +671,6 @@ async function checkReducerPriorities(interrupt) {
     ]);
   }
   expect(store._committed).toBe(store._transition);
-  expect(store._sync).toBe(store._committed);
 }
 
 // @gate enableStore
@@ -763,7 +756,6 @@ it('does not entangle a finished store transition with another store reusing its
     });
     expect(root).toMatchRenderedOutput('2');
     expect(source._committed).toBe(source._transition);
-    expect(source._sync).toBe(source._committed);
     await act(() => React.startTransition(() => other.update(true)));
   } finally {
     requestLane.mockRestore();
@@ -829,7 +821,6 @@ it('a transition includes suspended ordinary reducer work and its companion', as
   });
   await act(() => React.startTransition(() => store.update(10)));
   expect(commits).toEqual([[0, false]]);
-  expect(store._sync).toBe(1);
   expect(store._transition).toBe(11);
   await act(() => resolve());
   expect(commits).toEqual([

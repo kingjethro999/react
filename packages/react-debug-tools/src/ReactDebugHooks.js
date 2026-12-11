@@ -124,7 +124,6 @@ function getPrimitiveStackCache(): Map<string, Array<any>> {
           $$typeof: REACT_STORE_TYPE,
           _reducer: null,
           _committed: null,
-          _sync: null,
           _transition: null,
           _initial: null,
           _owner: null,

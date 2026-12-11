@@ -150,7 +150,6 @@ function expectStoreOwned(store, owned) {
 
 function expectNoPendingUpdates(store) {
   expect(store._committed).toBe(store._transition);
-  expect(store._sync).toBe(store._committed);
 }
 
 function resolveText(text) {

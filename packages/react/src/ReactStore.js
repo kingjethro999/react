@@ -38,29 +38,25 @@ function updateStore<T, A>(this: ReactStore<T, A>, action: A): void {
     }
   }
   const reducer = this._reducer;
-  let apply = null;
   let value;
   if (reducer === null) {
     // Without a reducer the action type is the value type, including functions.
     value = action as any;
   } else {
-    apply = (state: T): T => {
-      const dispatcher = ReactSharedInternals.H;
-      ReactSharedInternals.H = null;
-      try {
-        return reducer(state, action);
-      } finally {
-        ReactSharedInternals.H = dispatcher;
-      }
-    };
-    value = apply(this._transition);
+    const dispatcher = ReactSharedInternals.H;
+    ReactSharedInternals.H = null;
+    try {
+      value = reducer(this._transition, action);
+    } finally {
+      ReactSharedInternals.H = dispatcher;
+    }
   }
   if (this._notify === null) {
     const onStoreWrite = ReactSharedInternals.onStoreWrite;
-    if (onStoreWrite !== undefined) onStoreWrite(this, value, apply);
-    this._committed = this._sync = this._transition = value;
+    if (onStoreWrite !== undefined) onStoreWrite(this);
+    this._committed = this._transition = value;
   } else {
-    this._notify(this, value, apply);
+    this._notify(this, value, action);
   }
 }
 
@@ -80,8 +76,6 @@ export const createStore: {
     $$typeof: REACT_STORE_TYPE,
     _reducer: reducer === undefined ? null : reducer,
     _committed: initialValue,
-    // Ordinary writes since the last commit.
-    _sync: initialValue,
     // The value with every update applied in the order it was dispatched.
     _transition: initialValue,
     // The value the store was created with. This is what the server renders,

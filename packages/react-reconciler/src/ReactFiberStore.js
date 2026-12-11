@@ -17,12 +17,10 @@ import {
   enableUpdaterTracking,
 } from 'shared/ReactFeatureFlags';
 import {
-  TotalLanes,
   pickArbitraryLaneIndex,
   NoLanes,
   SyncLane,
-  TransitionLanes,
-  isTransitionLane,
+  includesTransitionLane,
   mergeLanes,
   getEntangledLanes,
   markRootEntangled,
@@ -58,33 +56,31 @@ import {
 let unreadLanes = NoLanes;
 if (enableStore) {
   const previous = ReactSharedInternals.onStoreWrite;
-  ReactSharedInternals.onStoreWrite = (store, value, apply) => {
-    if (previous !== undefined) previous(store, value, apply);
+  ReactSharedInternals.onStoreWrite = store => {
+    if (previous !== undefined) previous(store);
     const lane = requestTransitionLane(ReactSharedInternals.T);
-    if (lane !== NoLanes) {
-      unreadLanes |= lane;
-      ensureScheduleIsScheduled();
-    }
-    const destination = lane
-      ? getLaneStorage(pickArbitraryLaneIndex(lane))
-      : null;
-    const current = destination && destination.get(ReactSharedInternals);
-    for (let i = 0; i < TotalLanes; i++) {
+    unreadLanes |= lane;
+    ensureScheduleIsScheduled();
+    const destination = getLaneStorage(pickArbitraryLaneIndex(lane));
+    const current = destination.get(ReactSharedInternals);
+    let rest = unreadLanes;
+    while (rest !== NoLanes) {
+      const i = pickArbitraryLaneIndex(rest);
+      rest &= ~(1 << i);
       const group = getGroup(i);
       if (!group) continue;
       for (let j = 0; j < group.length; j++) {
         const map = group[j];
         if (!map.has(store)) continue;
-        if (!destination) {
-          try {
-            map.set(store, apply === null ? value : apply(map.get(store)));
-          } catch {
-            // This edit depends on a pending transition.
-          }
-        } else if (group !== current) {
+        if (group !== current) {
+          // WeakMaps cannot be merged. Link the lanes so that all the
+          // stores in both groups keep their first base.
           if (current) {
             group.push(...current);
-            for (let k = 0; k < TotalLanes; k++) {
+            let rest = unreadLanes;
+            while (rest !== NoLanes) {
+              const k = pickArbitraryLaneIndex(rest);
+              rest &= ~(1 << k);
               if (getGroup(k) === current)
                 getLaneStorage(k).set(ReactSharedInternals, group);
             }
@@ -94,11 +90,9 @@ if (enableStore) {
         return;
       }
     }
-    if (destination) {
-      const values = current ? current[0] : new WeakMap();
-      if (!current) destination.set(ReactSharedInternals, [values]);
-      values.set(store, store._committed);
-    }
+    const values = current ? current[0] : new WeakMap();
+    if (!current) destination.set(ReactSharedInternals, [values]);
+    values.set(store, store._committed);
   };
 }
 
@@ -138,7 +132,10 @@ function observeStore<T, A>(
   store._owner = root;
   store._notify = updateObservedStore;
   const work = trackStore(root, store);
-  for (let i = 0; i < TotalLanes; i++) {
+  let rest = unreadLanes;
+  while (rest !== NoLanes) {
+    const i = pickArbitraryLaneIndex(rest);
+    rest &= ~(1 << i);
     const group = getGroup(i);
     if (!group) continue;
     for (let j = 0; j < group.length; j++) {
@@ -146,7 +143,6 @@ function observeStore<T, A>(
       if (!values.has(store)) continue;
       const lanes = getGroupLanes(group);
       store._committed = values.get(store);
-      if (!(lanes & SyncLane)) store._sync = store._committed;
       values.delete(store);
       work.stores.set(store, lanes);
       const skipped = lanes & ~currentStoreLanes;
@@ -165,7 +161,10 @@ function getGroup(i: number) {
 
 function getGroupLanes(group: Array<WeakMap<Object, any>>): Lanes {
   let lanes = NoLanes;
-  for (let i = 0; i < TotalLanes; i++) {
+  let rest = unreadLanes;
+  while (rest !== NoLanes) {
+    const i = pickArbitraryLaneIndex(rest);
+    rest &= ~(1 << i);
     if (getGroup(i) === group) lanes |= 1 << i;
   }
   return lanes;
@@ -205,27 +204,23 @@ function getReaders(store: ReactStore<any, any>): Set<Fiber> {
   return store._readers;
 }
 
-// A transition consumes all writes to the store. An ordinary render
-// consumes just the ordinary writes. Include their companion hook updates,
-// following dependencies through events that write to more than one store.
+// All transitions writing the same store must consume its latest value
+// together, including work linked through writes to another store.
 export function includeStoreLanes(root: FiberRoot, lanes: Lanes): Lanes {
+  if (!includesTransitionLane(lanes)) return lanes;
   const work = storeWork.get(root);
-  if ((!work || !work.stores.size) && !(lanes & TransitionLanes)) return lanes;
   function include(writes: Lanes) {
-    const included = writes & lanes;
-    if (included !== NoLanes) {
-      lanes |=
-        (included & TransitionLanes) !== NoLanes
-          ? writes
-          : writes & ~TransitionLanes;
-    }
+    if (writes & lanes) lanes |= writes;
   }
   let previous;
   do {
     previous = lanes;
     if (work !== undefined) work.stores.forEach(include);
-    if (lanes & TransitionLanes) {
-      for (let i = 0; i < TotalLanes; i++) {
+    if (lanes & unreadLanes) {
+      let rest = unreadLanes;
+      while (rest !== NoLanes) {
+        const i = pickArbitraryLaneIndex(rest);
+        rest &= ~(1 << i);
         if (!(lanes & (1 << i))) continue;
         const group = getGroup(i);
         if (group) lanes |= root.pendingLanes & getGroupLanes(group);
@@ -244,13 +239,6 @@ export function isStoreRenderInvalid(root: FiberRoot): boolean {
   const missing = work.consumed & work.skipped;
   if (missing) markRootEntangled(root, work.renderLanes | missing);
   return !!missing || work.invalidated;
-}
-
-function selectValue<T, A>(store: ReactStore<T, A>, included: Lanes): T {
-  if (included === NoLanes) return store._committed;
-  return (included & TransitionLanes) !== NoLanes
-    ? store._transition
-    : store._sync;
 }
 
 let didReadEntangledStoreAction = false;
@@ -273,8 +261,8 @@ export function prepareStoreRender(root: FiberRoot, lanes: Lanes): void {
   work.stores.forEach((writes, store) => {
     skipped |= writes & ~lanes;
     const included = lanes & writes;
-    const value = selectValue(store, included);
-    const changed = !is(value, store._committed);
+    if (included === NoLanes) return;
+    const changed = !is(store._transition, store._committed);
     if ((included & action) !== NoLanes && (changed || included !== action)) {
       didReadEntangledStoreAction = true;
     }
@@ -303,7 +291,9 @@ export function readStore<T, A>(store: ReactStore<T, A>, root: FiberRoot): T {
       ? (storeWork.get(root) as StoreWork)
       : observeStore(store, root);
   const writes = work.stores.get(store) || NoLanes;
-  return selectValue(store, writes & currentStoreLanes);
+  return (writes & currentStoreLanes) !== NoLanes
+    ? store._transition
+    : store._committed;
 }
 
 // Publish before commit callbacks can dispatch into the next batch.
@@ -317,7 +307,7 @@ export function publishStores(root: FiberRoot): Lanes {
     work.stores.forEach((writes, store) => {
       const included = writes & lanes;
       if (included !== NoLanes) {
-        store._committed = store._sync = selectValue(store, included);
+        store._committed = store._transition;
         work.stores.set(store, writes & ~lanes);
       }
       remaining |= writes & ~lanes;
@@ -329,13 +319,10 @@ export function publishStores(root: FiberRoot): Lanes {
 function updateObservedStore<T, A>(
   store: ReactStore<T, A>,
   nextTransition: T,
-  apply: null | (T => T),
+  action: A,
 ): void {
   const root = store._owner;
   if (root === null) return;
-  // Check for an infinite update loop before changing anything, so that if
-  // this throws, the write is rejected.
-  checkForStoreUpdateLoop(root);
   const lane = requestTransitionLane(ReactSharedInternals.T);
   const isRenderPhaseUpdate = __DEV__ && isStoreUpdateDuringRender(root);
   if (isRenderPhaseUpdate) {
@@ -344,47 +331,38 @@ function updateObservedStore<T, A>(
     warnAboutStoreUpdateInRenderDEV();
   }
 
-  if (__DEV__ && apply !== null) {
+  if (__DEV__ && store._reducer !== null) {
+    const reducer = store._reducer;
     let strict = false;
     getReaders(store).forEach(reader => {
       if ((reader.mode & StrictLegacyMode) !== 0) strict = true;
     });
-    if (strict) apply(store._transition);
-  }
-  const work = storeWork.get(root) as StoreWork;
-  const writes = work.stores.get(store) || NoLanes;
-  const transition = isTransitionLane(lane);
-  let sync = store._sync;
-  if (!transition) {
-    if (apply === null || is(sync, store._transition)) {
-      sync = nextTransition;
-    } else {
+    if (strict) {
+      const dispatcher = ReactSharedInternals.H;
+      ReactSharedInternals.H = null;
       try {
-        sync = apply(sync);
-      } catch {
-        // The full reduction succeeded. An ordinary write can depend on
-        // a prerequisite in the transition slot.
+        reducer(store._transition, action);
+      } finally {
+        ReactSharedInternals.H = dispatcher;
       }
     }
   }
+  const work = storeWork.get(root) as StoreWork;
+  const writes = work.stores.get(store) || NoLanes;
   const alreadyPending = (writes & lane) !== NoLanes;
   if (
     (writes === NoLanes || alreadyPending) &&
-    is(nextTransition, store._transition) &&
-    is(sync, store._sync)
-  )
-    return;
-
-  // A write to a group this attempt consumes must be rendered with its
-  // event, including when React reuses the very same lane during a yield.
-  const included = (writes | lane) & work.renderLanes;
-  if (
-    (included & TransitionLanes) !== NoLanes ||
-    (!transition && included !== NoLanes)
+    is(nextTransition, store._transition)
   ) {
+    return;
+  }
+  checkForStoreUpdateLoop(root);
+
+  // Restart if this attempt includes the old or new lane, even if
+  // the event reused the lane while React was yielded.
+  if (((writes | lane) & work.renderLanes) !== NoLanes) {
     work.invalidated = true;
   }
-  store._sync = sync;
   store._transition = nextTransition;
   work.stores.set(store, writes | lane);
 
@@ -509,7 +487,7 @@ export function commitStores(root: FiberRoot): void {
       store._owner = null;
       store._notify = null;
       store._readers = null;
-      store._committed = store._sync = store._transition;
+      store._committed = store._transition;
     } else if (writes !== NoLanes) {
       return;
     }

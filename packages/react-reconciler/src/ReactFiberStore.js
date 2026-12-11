@@ -55,6 +55,7 @@ type UnreadGroup = {
   bases: Array<WeakMap<Object, any>>,
 };
 export let unreadLanes: Lanes = NoLanes;
+let interleavedUnreadLanes: Lanes = NoLanes;
 
 function getGroup(lanes: Lanes): UnreadGroup {
   const storage = getLaneStorage(pickArbitraryLaneIndex(lanes));
@@ -100,7 +101,9 @@ if (enableStore) {
   const previous = ReactSharedInternals.onStoreWrite;
   ReactSharedInternals.onStoreWrite = store => {
     if (previous !== undefined) previous(store);
-    saveUnreadStore(store, requestTransitionLane(ReactSharedInternals.T));
+    const lane = requestTransitionLane(ReactSharedInternals.T);
+    interleavedUnreadLanes |= lane;
+    saveUnreadStore(store, lane);
     ensureScheduleIsScheduled();
   };
 }
@@ -167,6 +170,15 @@ function observeStore<T, A>(
         }
       } else {
         store._committed = values.get(store) as any;
+      }
+      // The parent may have already processed this lane before the write.
+      // Retry with the store known to the root so both see the same work.
+      if (
+        (lanes & currentStoreLanes) !== NoLanes &&
+        (lanes & (interleavedUnreadLanes | peekEntangledActionLane())) !==
+          NoLanes
+      ) {
+        work.invalidated = true;
       }
       values.delete(store);
       work.stores.set(store, lanes);
@@ -265,6 +277,7 @@ export function recordStoreCompanionLane(lane: Lanes): void {
 
 export function prepareStoreRender(root: FiberRoot, lanes: Lanes): void {
   currentStoreLanes = lanes;
+  interleavedUnreadLanes = NoLanes;
   didReadEntangledStoreAction = false;
   const work = storeWork.get(root);
   renderWork = work;

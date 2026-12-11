@@ -1664,3 +1664,52 @@ it('reveals the last committed pair after two rounds of overlapping writes', asy
   await act(() => resolve());
   expect(commits).toEqual(['0/hidden', '2/hidden', '2/2', '4/4']);
 });
+
+// @gate enableStore
+it('restarts if a first read would pick up a newer write on the same lane as its parent', async () => {
+  await checkFirstReadAfterYield(false);
+});
+
+// @gate enableStore
+it('waits if an Action starts on the parent lane before the child first reads a store', async () => {
+  await checkFirstReadAfterYield(true);
+});
+
+async function checkFirstReadAfterYield(asyncAction) {
+  const scheduler = require('../ReactFiberRootScheduler');
+  const lane = scheduler.requestTransitionLane({});
+  jest.spyOn(scheduler, 'requestTransitionLane').mockReturnValue(lane);
+  const detail = React.unstable_createStore(0);
+  let update, finish;
+  function Detail({revision}) {
+    const value = React.use(detail);
+    React.useLayoutEffect(() => {
+      commits.push([revision, value]);
+    });
+    return revision + '/' + value;
+  }
+  function App() {
+    const [revision, set] = React.useState(null);
+    update = set;
+    if (revision === null) return 'hidden';
+    Scheduler.log(revision);
+    return <Detail revision={revision} />;
+  }
+  await act(() => root.render(<App />));
+  await act(async () => {
+    React.startTransition(() => update(0));
+    await waitFor([0]);
+    React.startTransition(() => {
+      update(1);
+      detail.update(1);
+      if (asyncAction) return new Promise(resolve => (finish = resolve));
+    });
+  });
+  if (asyncAction) {
+    expect(root).toMatchRenderedOutput('hidden');
+    await act(() => finish());
+  }
+  assertLog([1]);
+  expect(commits).toEqual([[1, 1]]);
+  expect(root).toMatchRenderedOutput('1/1');
+}

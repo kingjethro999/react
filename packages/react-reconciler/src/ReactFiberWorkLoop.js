@@ -755,6 +755,7 @@ let pendingSuspendedViewTransitionReason: null | string = null; // Profiling-onl
 // Use these to prevent an infinite loop of nested updates
 const NESTED_UPDATE_LIMIT = 50;
 let storeRenderRetries = 0;
+let didScheduleStoreInCommit = false;
 let nestedUpdateCount: number = 0;
 let rootWithNestedUpdates: FiberRoot | null = null;
 let isFlushingPassiveEffects = false;
@@ -3843,6 +3844,7 @@ function commitRoot(
 
   // Reset this before firing side effects so we can detect recursive updates.
   didIncludeCommitPhaseUpdate = false;
+  if (enableStore) didScheduleStoreInCommit = false;
 
   // If there are pending passive effects, schedule a callback to process them.
   // Do this as early as possible, so it is queued before anything else that
@@ -4431,7 +4433,8 @@ function flushSpawnedWork(): void {
     // Was the finished render the result of an update (not hydration)?
     includesSomeLane(lanes, UpdateLanes) &&
     // Did it schedule a sync update?
-    includesSomeLane(remainingLanes, SyncUpdateLanes)
+    (includesSomeLane(remainingLanes, SyncUpdateLanes) ||
+      (enableStore && didScheduleStoreInCommit))
   ) {
     if (enableProfilerTimer && enableProfilerNestedUpdatePhase) {
       markNestedUpdateScheduled();
@@ -5320,6 +5323,11 @@ function throwForcedInfiniteRenderLoopError(
 }
 
 export function checkForStoreUpdateLoop(root: FiberRoot): void {
+  // A store write from a layout effect can loop even though it never
+  // schedules a sync lane.
+  if ((executionContext & CommitContext) !== NoContext) {
+    didScheduleStoreInCommit = true;
+  }
   if (
     storeRenderRetries > NESTED_UPDATE_LIMIT &&
     isStoreUpdateDuringRender(root)

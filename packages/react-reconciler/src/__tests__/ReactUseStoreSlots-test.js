@@ -1284,3 +1284,36 @@ it('rejects reading a store inside a cached function', async () => {
       '    in Reader (at **)',
   ]);
 });
+
+// @gate enableStore
+it('matches a transition state update even inside flushSync', async () => {
+  store = React.unstable_createStore(0);
+  let write;
+  function App() {
+    const [urgent, setUrgent] = React.useState(0);
+    const [slow, setSlow] = React.useState(0);
+    write = () => {
+      store.update(1);
+      setUrgent(1);
+      React.startTransition(() => setSlow(1));
+    };
+    const value = React.use(store);
+    React.useLayoutEffect(() => {
+      commits.push([urgent, slow, value]);
+    });
+    return null;
+  }
+  await act(() => root.render(<App />));
+  await act(() => {
+    noop.flushSync(write);
+    expect(commits).toEqual([
+      [0, 0, 0],
+      [1, 0, 0],
+    ]);
+  });
+  expect(commits).toEqual([
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 1],
+  ]);
+});

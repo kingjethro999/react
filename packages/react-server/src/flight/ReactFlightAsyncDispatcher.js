@@ -13,6 +13,7 @@ import {enableFlightLedgers} from 'shared/ReactFeatureFlags';
 
 import {resolveRequest, getCache, addToLedger} from '../ReactFlightServer';
 import {resolveOwner} from './ReactFlightCurrentOwner';
+import {peekThrownThenable} from '../ReactFlightThenable';
 
 function resolveCache(): Map<Function, mixed> {
   const request = resolveRequest();
@@ -41,6 +42,7 @@ export const DefaultAsyncDispatcher: AsyncDispatcher = {
     return null;
   },
   units: null,
+  peekThrownThenable,
 } as any;
 
 if (enableFlightLedgers) {

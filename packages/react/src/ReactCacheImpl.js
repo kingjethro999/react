@@ -18,6 +18,7 @@ import type {
 } from 'shared/ReactCacheNode';
 
 import {
+  UNTERMINATED,
   TERMINATED,
   ERRORED,
   createCacheNode,
@@ -95,7 +96,25 @@ export function cache<A: Iterable<mixed>, T>(fn: (...A) => T): (...A) => T {
       // We store the first error that's thrown and rethrow it.
       const erroredNode: ErroredCacheNode<T> = cacheNode as any;
       erroredNode.s = ERRORED;
-      erroredNode.v = error;
+      const peekThrownThenable = dispatcher.peekThrownThenable;
+      const thenable =
+        peekThrownThenable !== undefined ? peekThrownThenable(error) : null;
+      if (thenable === null) {
+        erroredNode.v = error;
+      } else {
+        // Store the suspended thenable so subsequent callers suspend on the
+        // same thenable rather than re-invoking the function. Once it settles,
+        // reset the entry so the next call retries.
+        erroredNode.v = thenable;
+        const expire = () => {
+          if (erroredNode.v === thenable) {
+            const node: any = cacheNode;
+            node.s = UNTERMINATED;
+            node.v = undefined;
+          }
+        };
+        thenable.then(expire, expire);
+      }
       throw error;
     }
   };

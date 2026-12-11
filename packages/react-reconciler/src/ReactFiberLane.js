@@ -767,7 +767,7 @@ export function pickArbitraryLane(lanes: Lanes): Lane {
   return getHighestPriorityLane(lanes);
 }
 
-function pickArbitraryLaneIndex(lanes: Lanes) {
+export function pickArbitraryLaneIndex(lanes: Lanes): number {
   return 31 - clz32(lanes);
 }
 
@@ -816,8 +816,48 @@ export function createLaneMap<T>(initial: T): LaneMap<T> {
   return laneMap;
 }
 
+// Number of roots that currently have pending work on each lane, and the
+// bitmask of lanes with a non-zero count.
+const pendingRootCountByLane: LaneMap<number> = createLaneMap(0);
+let pendingLanesAcrossAllRoots: Lanes = NoLanes;
+
+export function getPendingLanesAcrossAllRoots(): Lanes {
+  return pendingLanesAcrossAllRoots;
+}
+
+export function setRootPendingLanes(
+  root: FiberRoot,
+  nextPendingLanes: Lanes,
+): void {
+  const prevPendingLanes = root.pendingLanes;
+  if (prevPendingLanes === nextPendingLanes) {
+    return;
+  }
+  root.pendingLanes = nextPendingLanes;
+
+  let added = nextPendingLanes & ~prevPendingLanes;
+  while (added !== NoLanes) {
+    const index = pickArbitraryLaneIndex(added);
+    const lane = 1 << index;
+    added &= ~lane;
+    if (pendingRootCountByLane[index]++ === 0) {
+      pendingLanesAcrossAllRoots |= lane;
+    }
+  }
+
+  let removed = prevPendingLanes & ~nextPendingLanes;
+  while (removed !== NoLanes) {
+    const index = pickArbitraryLaneIndex(removed);
+    const lane = 1 << index;
+    removed &= ~lane;
+    if (--pendingRootCountByLane[index] === 0) {
+      pendingLanesAcrossAllRoots &= ~lane;
+    }
+  }
+}
+
 export function markRootUpdated(root: FiberRoot, updateLane: Lane) {
-  root.pendingLanes |= updateLane;
+  setRootPendingLanes(root, root.pendingLanes | updateLane);
   if (enableDefaultTransitionIndicator) {
     // Mark that this lane might need a loading indicator to be shown.
     root.indicatorLanes |= updateLane & TransitionLanes;
@@ -907,7 +947,7 @@ export function markRootFinished(
   const previouslyPendingLanes = root.pendingLanes;
   const noLongerPendingLanes = previouslyPendingLanes & ~remainingLanes;
 
-  root.pendingLanes = remainingLanes;
+  setRootPendingLanes(root, remainingLanes);
 
   // Let's try everything again
   root.suspendedLanes = NoLanes;
@@ -1011,7 +1051,7 @@ function markSpawnedDeferredLane(
   entangledLanes: Lanes,
 ) {
   // This render spawned a deferred task. Mark it as pending.
-  root.pendingLanes |= spawnedLane;
+  setRootPendingLanes(root, root.pendingLanes | spawnedLane);
   root.suspendedLanes &= ~spawnedLane;
 
   // Entangle the spawned lane with the DeferredLane bit so that we know it
@@ -1073,7 +1113,7 @@ export function upgradePendingLanesToSync(
 ) {
   // Same as upgradePendingLaneToSync but accepts multiple lanes, so it's a
   // bit slower.
-  root.pendingLanes |= SyncLane;
+  setRootPendingLanes(root, root.pendingLanes | SyncLane);
   root.entangledLanes |= SyncLane;
   let lanes = lanesToUpgrade;
   while (lanes) {

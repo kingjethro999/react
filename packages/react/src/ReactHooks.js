@@ -21,10 +21,26 @@ import ReactSharedInternals from 'shared/ReactSharedInternals';
 type BasicStateAction<S> = (S => S) | S;
 type Dispatch<A> = A => void;
 
+// In DEV, track whether we are currently inside a client `cache()` call so
+// invalid hook calls can report a clearer error message.
+let isCallingCachedFunctionInDEV = false;
+
+export function setIsCallingCachedFunctionInDEV(value: boolean): boolean {
+  const prev = isCallingCachedFunctionInDEV;
+  isCallingCachedFunctionInDEV = value;
+  return prev;
+}
+
 function resolveDispatcher() {
   const dispatcher = ReactSharedInternals.H;
   if (__DEV__) {
-    if (dispatcher === null) {
+    if (dispatcher === null && isCallingCachedFunctionInDEV) {
+      console.error(
+        'Hooks, including `use`, cannot be called inside a function wrapped ' +
+          'in `cache` on the client. When a call hits the cache, the function ' +
+          'body is skipped, which would cause hooks to be called conditionally.',
+      );
+    } else if (dispatcher === null) {
       console.error(
         'Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for' +
           ' one of the following reasons:\n' +

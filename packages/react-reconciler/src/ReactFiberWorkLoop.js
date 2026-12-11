@@ -265,6 +265,7 @@ import {
   ContextOnlyDispatcher,
 } from './ReactFiberHooks';
 import {DefaultAsyncDispatcher} from './ReactFiberAsyncDispatcher';
+import {releaseLaneStorage} from './ReactFiberLaneStorage';
 import {
   createCapturedValueAtFiber,
   type CapturedValue,
@@ -4145,6 +4146,8 @@ function flushLayoutEffects(): void {
       workInProgressUpdateTask,
     );
   }
+
+  releaseLaneStorage();
 
   pendingEffectsStatus = PENDING_AFTER_MUTATION_PHASE;
 }

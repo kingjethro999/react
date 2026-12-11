@@ -20,6 +20,7 @@ import type {
   ReactKey,
 } from 'shared/ReactTypes';
 import type {TransitionTypes} from 'react/src/ReactTransitionType';
+import type {CacheNode} from 'shared/ReactCacheNode';
 import type {Ledger} from 'react-server/src/ReactFlightLedgers';
 import type {WorkTag} from './ReactWorkTags';
 import type {TypeOfMode} from './ReactTypeOfMode';
@@ -467,9 +468,33 @@ export type UnitCacheHooks = {
   ) => T,
 };
 
+// Per-lane storage managed by the renderer. Consumers key their entries using
+// a private object or function key.
+export type LaneStorage = WeakMap<Object, any>;
+
+// Dispatcher used by `React.cache` on the client to look up and store cached
+// results during a render.
+export type ClientCacheDispatcher = {
+  // Looks up the cached entry for `fn` and `args`, or returns undefined on a
+  // cache miss.
+  getAnswer: (
+    fn: Function,
+    args: $ReadOnlyArray<mixed>,
+  ) => CacheNode<mixed> | void,
+  // Stores the result (or thrown error) of a cache miss.
+  setAnswer: (
+    fn: Function,
+    args: $ReadOnlyArray<mixed>,
+    status: 1 | 2,
+    value: mixed,
+  ) => void,
+};
+
 export type AsyncDispatcher = {
   getCacheForType: <T>(resourceType: () => T) => T,
   cacheSignal: () => null | AbortSignal,
+  // Client `cache()` dispatcher. Absent on the server.
+  clientCache?: ClientCacheDispatcher,
   // Installed by Flight when the host supports async context.
   units: null | UnitCacheHooks,
   addToLedger?: (ledger: Ledger<empty>, entry: mixed) => void,

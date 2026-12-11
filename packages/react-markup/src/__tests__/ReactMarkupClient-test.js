@@ -165,8 +165,9 @@ if (!__EXPERIMENTAL__) {
       );
     });
 
-    // @gate disableClientCache
-    it('does NOT support cache yet because it is a client component', async () => {
+    // `react-markup` renders client components via Fizz, whose async dispatcher
+    // does not install a client cache, so `React.cache` passes through.
+    it('does NOT support cache because it renders client components on the server', async () => {
       let counter = 0;
       const getCount = React.cache(() => {
         return counter++;

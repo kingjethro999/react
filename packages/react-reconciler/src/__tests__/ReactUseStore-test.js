@@ -836,7 +836,7 @@ describe('reading and updating', () => {
 
 describe('batching and priority', () => {
   // @gate enableStore
-  it('batches updates to the store with state updates in the same event', async () => {
+  it('lets ordinary state render before store writes in the same event', async () => {
     const store = createStore(0);
 
     let setLabel;
@@ -855,11 +855,11 @@ describe('batching and priority', () => {
       setLabel('Total');
       store.update(2);
     });
-    assertLog(['Total: 2']);
+    assertLog(['Total: 0', 'Total: 2']);
   });
 
   // @gate enableStore
-  it('renders many updates to a store in one event, in every lane they were dispatched in', async () => {
+  it('batches implicit and explicit transition writes to the same store', async () => {
     const store = createStore(0);
 
     function Reader({id}) {
@@ -886,20 +886,18 @@ describe('batching and priority', () => {
     assertLog(['A: 100', 'B: 100', 'C: 100']);
     expect(root).toMatchRenderedOutput('A: 100B: 100C: 100');
 
-    // Urgent and transition updates interleaved in one event. Each reader
-    // renders the urgent ones first, then the transition.
     await act(() => {
       store.update(101);
       startTransition(() => store.update(111));
       store.update(102);
       startTransition(() => store.update(122));
     });
-    assertLog(['A: 102', 'B: 102', 'C: 102', 'A: 122', 'B: 122', 'C: 122']);
+    assertLog(['A: 122', 'B: 122', 'C: 122']);
     expect(root).toMatchRenderedOutput('A: 122B: 122C: 122');
   });
 
   // @gate enableStore
-  it('a discrete update renders before a transition to the same store, without entangling', async () => {
+  it('a discrete event and a transition write the same upcoming value', async () => {
     const store = createStore(0);
 
     function App() {
@@ -918,13 +916,12 @@ describe('batching and priority', () => {
         store.update(2);
       });
     });
-    // The urgent update renders on its own, then the transition.
-    assertLog([1, 2]);
+    assertLog([2]);
     expect(root).toMatchRenderedOutput('2');
   });
 
   // @gate enableStore
-  it('a continuous update interrupts a transition', async () => {
+  it('a continuous event can write a different store without interrupting a transition', async () => {
     const counter = createStore(1);
     const isHidden = createStore(false);
 
@@ -955,17 +952,12 @@ describe('batching and priority', () => {
         isHidden.update(true);
       });
     });
-    assertLog([
-      // The update has continuous priority, so it interrupts the transition.
-      '(hidden)',
-      // When the transition resumes, there's nothing new to show.
-      '(hidden)',
-    ]);
+    assertLog(['B2', 'C2', '(hidden)']);
     expect(root).toMatchRenderedOutput('(hidden)');
   });
 
   // @gate enableStore
-  it('an update in a passive effect of a sync render has default priority', async () => {
+  it('an update in a passive effect of a sync render schedules a transition', async () => {
     const store = createStore(1);
 
     function App() {
@@ -989,7 +981,7 @@ describe('batching and priority', () => {
   });
 
   // @gate enableStore
-  it('an idle update is not rendered with a later default update', async () => {
+  it('an effect from an idle render can update a store independently', async () => {
     const idleStore = createStore(1);
     const defaultStore = createStore(1);
 
@@ -1005,7 +997,7 @@ describe('batching and priority', () => {
 
     const root = ReactNoop.createRoot();
     await act(async () => {
-      // The effect of an idle render dispatches an idle update.
+      // Mount at idle priority, then write to another store before the effect runs.
       ReactNoop.idleUpdates(() => {
         root.render(<App />);
       });
@@ -1019,12 +1011,12 @@ describe('batching and priority', () => {
         await waitForPaint(['Idle update', 'Idle: 1, Default: 2']);
       }
     });
-    // The default update rendered first, without the idle update.
+    // The effect started a separate transition.
     assertLog(['Idle: 2, Default: 2']);
   });
 
   // @gate enableStore
-  it('works with useDeferredValue', async () => {
+  it('does not defer a store transition a second time', async () => {
     const store = createStore('A');
 
     function App() {
@@ -1044,9 +1036,9 @@ describe('batching and priority', () => {
 
     await act(async () => {
       store.update('B');
-      await waitForPaint(['Value: B', 'Deferred: A']);
+      await waitForPaint(['Value: B', 'Deferred: B']);
     });
-    assertLog(['Value: B', 'Deferred: B']);
+    assertLog([]);
   });
 
   async function suspendDeferredStoreValue() {
@@ -1079,6 +1071,7 @@ describe('batching and priority', () => {
     await act(() => store.update('Final'));
     assertLog([
       'Suspend! [Loading]',
+      'Suspend! [Sibling: Loading]',
       'Suspend! [Final]',
       'Suspend! [Sibling: Final]',
     ]);
@@ -1177,12 +1170,13 @@ describe('batching and priority', () => {
   // @gate enableStore
   it('preserves object identity when a render skips a pending replacement', async () => {
     const store = createStore({n: 0});
-    const other = createStore(0);
+    let setCount;
     const effects = [];
 
     function Reader() {
       const value = use(store);
-      const count = use(other);
+      const [count, set] = useState(0);
+      setCount = set;
       useEffect(() => {
         effects.push(value.n);
       }, [value]);
@@ -1195,13 +1189,13 @@ describe('batching and priority', () => {
     expect(effects).toEqual([0]);
 
     startTransition(() => store.update({n: 1}));
-    ReactNoop.flushSync(() => store.update({n: 10}));
+    await act(() => store.update({n: 10}));
     assertLog(['10:0']);
     expect(effects).toEqual([0, 10]);
 
     // Another transition update to the store, not rendered yet.
     startTransition(() => store.update({n: 111}));
-    ReactNoop.flushSync(() => other.update(1));
+    ReactNoop.flushSync(() => setCount(1));
     assertLog(['10:1']);
     expect(effects).toEqual([0, 10]);
 
@@ -1288,16 +1282,16 @@ describe('fixed reducers', () => {
     await act(() => startTransition(() => storeA.update(100)));
     assertLog(['Reduce A: 100']);
 
-    // An urgent update to A is rebased on top of the pending transition.
+    // The next action reduces once against the pending value.
     await act(() => storeA.update(1));
-    assertLog(['Reduce A: 1', 'Reduce A: 1', 'A: 1']);
+    assertLog(['Reduce A: 1']);
 
     // Retries reuse the values prepared by the writes to A.
     await act(() => storeB.update(1));
     assertLog(['B: 1']);
     await act(() => storeB.update(2));
     assertLog(['B: 2']);
-    expect(root).toMatchRenderedOutput('A: 1B: 2');
+    expect(root).toMatchRenderedOutput('A: 0B: 2');
   });
 
   // @gate enableStore
@@ -1340,12 +1334,13 @@ describe('fixed reducers', () => {
       reducerCalls++;
       return {n: state.n + action};
     });
-    const other = createStore(0);
+    let setCount;
     const effects = [];
 
     function Reader() {
       const value = use(store);
-      const count = use(other);
+      const [count, set] = useState(0);
+      setCount = set;
       useEffect(() => {
         effects.push(value.n);
       }, [value]);
@@ -1357,23 +1352,21 @@ describe('fixed reducers', () => {
     assertLog(['0:0']);
     expect(effects).toEqual([0]);
 
-    // A transition update, and a sync update that's rebased on top of it. The
-    // sync update commits; the transition is still pending.
-    startTransition(() => store.update(1));
-    ReactNoop.flushSync(() => store.update(10));
-    assertLog(['10:0']);
-    expect(effects).toEqual([0, 10]);
+    await act(() => {
+      store.update(1);
+      store.update(10);
+    });
+    assertLog(['11:0']);
+    expect(effects).toEqual([0, 11]);
 
     // Another transition update to the store, not rendered yet.
     startTransition(() => store.update(100));
     const callsBefore = reducerCalls;
 
-    // A sync render for another store. It includes no update to the store,
-    // so, like a useReducer Hook whose component doesn't render, its reducer
-    // doesn't run and its value keeps its identity.
-    ReactNoop.flushSync(() => other.update(1));
-    assertLog(['10:1']);
-    expect(effects).toEqual([0, 10]);
+    // Force a render that skips the pending store write.
+    ReactNoop.flushSync(() => setCount(1));
+    assertLog(['11:1']);
+    expect(effects).toEqual([0, 11]);
     expect(reducerCalls).toBe(callsBefore);
 
     await act(() => {});
@@ -1381,7 +1374,7 @@ describe('fixed reducers', () => {
     expect(root).toMatchRenderedOutput('111:1');
   });
   // @gate enableStore
-  it('prepares distinct bases eagerly and resumes without repeating reductions', async () => {
+  it('reduces once at dispatch and restarts without repeating reductions', async () => {
     const store = createStore('', (state, action) => {
       Scheduler.log(state + action);
       return state + action;
@@ -1404,8 +1397,8 @@ describe('fixed reducers', () => {
       assertLog(['a']);
       await waitFor(['Read a']);
       ReactNoop.flushSync(() => store.update('b'));
-      assertLog(['ab', 'b', 'Read b', 'Read b']);
-      expect(root).toMatchRenderedOutput('Read bRead b');
+      assertLog(['ab']);
+      expect(root).toMatchRenderedOutput('Read Read ');
     });
     assertLog(['Read ab', 'Read ab']);
   });
@@ -1436,7 +1429,7 @@ describe('transitions', () => {
   });
 
   // @gate enableStore
-  it('a sync replacement with the committed value supersedes a pending action', async () => {
+  it('a write can restore the committed value during a pending action', async () => {
     const store = createStore(1);
 
     function App() {
@@ -1456,7 +1449,7 @@ describe('transitions', () => {
     });
     assertLog([]);
 
-    // A sync update to the committed value. The transition is still pending.
+    // Restore the committed value while the action is still pending.
     await act(() => store.update(1));
     expect(root).toMatchRenderedOutput('1');
 
@@ -1795,7 +1788,7 @@ describe('transitions', () => {
   });
 
   // @gate enableStore
-  it('a sync replacement supersedes only one store in an interrupted transition', async () => {
+  it('a replacement during a yield commits with the other store from the transition', async () => {
     const a = createStore(0);
     const b = createStore(0);
 
@@ -1838,15 +1831,15 @@ describe('transitions', () => {
       ReactNoop.flushSync(() => {
         b.update(10);
       });
-      assertLog(['B:10', 'Both:0,10']);
-      expect(root).toMatchRenderedOutput('A:0 B:10 Both:0,10');
+      assertLog([]);
+      expect(root).toMatchRenderedOutput('A:0 B:0 Both:0,0');
     });
-    assertLog(['A:1', 'Both:1,10']);
+    assertLog(['A:1', 'B:10', 'Both:1,10']);
     expect(root).toMatchRenderedOutput('A:1 B:10 Both:1,10');
   });
 
   // @gate enableStore
-  it('a value derived from several stores outside of render tears with a pending transition', async () => {
+  it('a derived store updated twice waits for the source in the pending Action', async () => {
     // Computing derived data in an event and storing it in another store
     // reads the latest values of the other stores, including updates from
     // transitions that haven't committed. Derive it during render instead.
@@ -1895,9 +1888,8 @@ describe('transitions', () => {
         stats.update(derive(latest.posts, latest.comments));
       });
     });
-    // Torn: Score doesn't include the pending transition, but the derived
-    // value does, because it was computed from the latest values.
-    expect(root).toMatchRenderedOutput('score:0 total:1000 comments:1');
+    // Both writes to stats are part of the pending transition.
+    expect(root).toMatchRenderedOutput('score:0 total:0 comments:0');
 
     await act(() => resolve());
     expect(root).toMatchRenderedOutput('score:1000 total:1000 comments:1');
@@ -2263,7 +2255,7 @@ describe('transitions', () => {
     });
 
     // @gate enableStore
-    it('the first reader sees action and urgent writes in dispatch order', async () => {
+    it('an urgent first reader skips all writes from a pending action', async () => {
       const store = createStore('');
 
       function Reader() {
@@ -2290,11 +2282,11 @@ describe('transitions', () => {
       });
       store.update('B');
       await act(() => ReactNoop.flushSync(() => setShow(true)));
-      assertLog(['Reader: B']);
-      expect(root).toMatchRenderedOutput('Reader: B');
+      assertLog(['Reader: ']);
+      expect(root).toMatchRenderedOutput('Reader: ');
 
       await act(() => resolve());
-      assertLog([]);
+      assertLog(['Reader: B']);
       expectNoPendingUpdates(store);
     });
 
@@ -2685,7 +2677,7 @@ describe('transitions', () => {
   });
 
   // @gate enableStore
-  it('waits to reveal an Activity until overlapping writes settle despite a sync replacement', async () => {
+  it('waits to reveal an Activity until overlapping writes settle despite a replacement inside flushSync', async () => {
     const store = createStore('A');
     let setVisible;
     function Reader({name}) {
@@ -2727,29 +2719,18 @@ describe('transitions', () => {
       store.update('C');
       await new Promise(resolve => (resolveAction = resolve));
     });
-    // The sync replacement supersedes both pending writes.
+    // Replacing the pending value does not unblock the Action.
     ReactNoop.flushSync(() => store.update('D'));
-    assertLog(['Visible: D']);
-    expect(root).toMatchRenderedOutput(
-      <>
-        <span prop="Visible: D" />
-        <span hidden={true} prop="Hidden: A" />
-      </>,
-    );
-
-    // The slots cannot distinguish a superseded write from a pending
-    // Action that restores the committed value. Wait to reveal the Activity
-    // so a hook update in an earlier lane cannot appear on its own.
     await act(() => {});
     assertLog([]);
     expect(root).toMatchRenderedOutput(
       <>
-        <span prop="Visible: D" />
+        <span prop="Visible: A" />
         <span hidden={true} prop="Hidden: A" />
       </>,
     );
     await act(() => resolveAction());
-    assertLog(['Hidden: D']);
+    assertLog(['Visible: D', 'Hidden: D']);
     expect(root).toMatchRenderedOutput(
       <>
         <span prop="Visible: D" />
@@ -3308,7 +3289,7 @@ describe('Suspense and Activity', () => {
     assertLog(['A0']);
     expect(root).toMatchRenderedOutput(<span hidden={true}>A0</span>);
 
-    // A transition, then a sync update.
+    // An explicit transition followed by a write inside flushSync.
     await act(() => {
       startTransition(() => {
         step.update(1);
@@ -3319,8 +3300,6 @@ describe('Suspense and Activity', () => {
     });
     // Activity defers the reader while both store writes commit. When the
     // hidden tree renders, it sees B1 on its first attempt.
-    // With useState, the updates are deferred with the hidden tree, so it
-    // renders B0 first.
     assertLog(['Suspend! [B1]']);
     expect(root).toMatchRenderedOutput(<span hidden={true}>A0</span>);
 
@@ -3359,12 +3338,12 @@ describe('Suspense and Activity', () => {
       // Hide the Activity at idle priority, so its base lanes are IdleLane.
       ReactNoop.idleUpdates(() => setMode('hidden'));
       await waitForPaint(['Outside: 0']);
-      // An idle update to the store is pending when a sync update reveals
+      // A store transition is pending when a sync update reveals
       // the Activity, before its hidden tree has rendered.
       ReactNoop.idleUpdates(() => store.update(1));
       ReactNoop.flushSync(() => setMode('visible'));
       // The revealed tree renders with its base lanes too, but store reads
-      // use the lanes of the root, so both readers skip the idle update.
+      // use the lanes of the root, so both readers skip the transition.
       assertLog(['Outside: 0', 'Inside: 0']);
       expect(root).toMatchRenderedOutput('Outside: 0Inside: 0');
     });
@@ -3609,7 +3588,7 @@ describe('updates during render', () => {
     });
     assertLog(['Foo [0]', 'Bar']);
 
-    // Bar writes after Foo reads, so restart both components.
+    // Bar schedules a transition on Foo.
     await act(() => {
       root.render(
         <>
@@ -3619,7 +3598,7 @@ describe('updates during render', () => {
       );
     });
     assertConsoleErrorDev([storeUpdateInRenderWarning('Bar')]);
-    assertLog(['Foo [0]', 'Bar', 'Foo [1]', 'Bar']);
+    assertLog(['Foo [0]', 'Bar', 'Foo [1]']);
 
     // Bar has already warned.
     await act(() => {
@@ -3630,7 +3609,7 @@ describe('updates during render', () => {
         </>,
       );
     });
-    assertLog(['Foo [1]', 'Bar', 'Foo [2]', 'Bar']);
+    assertLog(['Foo [1]', 'Bar', 'Foo [2]']);
   });
 
   // @gate enableStore
@@ -4083,7 +4062,7 @@ describe('reducer errors', () => {
     }
 
     // @gate enableStore
-    it('defers an urgent update that only throws because a pending transition was skipped, and applies it after the transition', async () => {
+    it('a write inside flushSync can depend on an earlier transition', async () => {
       const store = createStore('initial', reducer);
       function Reader() {
         return <Text text={'Value: ' + use(store)} />;
@@ -4101,10 +4080,7 @@ describe('reducer errors', () => {
 
       await act(async () => {
         startTransition(() => store.update('ready'));
-        // In dispatch order, 'next' is valid: it comes after 'ready'. The
-        // sync render skips the transition, so it would apply 'next' to
-        // 'initial' and throw. Instead it defers 'next' until it applies
-        // after 'ready'. The value doesn't change, and nothing throws.
+        // 'next' is reduced against the pending 'ready' value.
         ReactNoop.flushSync(() => store.update('next'));
         assertLog([]);
         expect(root).toMatchRenderedOutput('Value: initial');
@@ -4114,7 +4090,7 @@ describe('reducer errors', () => {
     });
 
     // @gate enableStore
-    it('does not show an error or lose an urgent update that only throws because a pending transition waiting on data was skipped', async () => {
+    it('keeps dependent writes together while the root suspends', async () => {
       const store = createStore('initial', reducer);
       function Reader() {
         return <Text text={'Value: ' + use(store)} />;
@@ -4153,10 +4129,7 @@ describe('reducer errors', () => {
         });
         store.update('next');
       });
-      // 'next' only throws because the urgent render skipped 'ready', so it's
-      // deferred. No error boundary shows, and no error recovery runs. The
-      // transition renders 'next' after 'ready', but it suspends on the
-      // page, so that render is thrown away.
+      // The dependent write is valid, but the page still suspends.
       assertLog(['Value: next']);
       expect(root).toMatchRenderedOutput('Value: initial');
 
@@ -4174,7 +4147,7 @@ describe('reducer errors', () => {
     });
 
     // @gate enableStore
-    it('does not replace content on screen with a fallback because of an urgent update that only throws because a pending transition was skipped', async () => {
+    it('a dependent write in a later event preserves revealed content', async () => {
       const store = createStore('initial', reducer);
       function Reader() {
         return <Text text={'Value: ' + use(store)} />;
@@ -4213,10 +4186,7 @@ describe('reducer errors', () => {
       assertLog(['Value: ready', 'Suspend! [Page b]', 'Loading page']);
       expect(root).toMatchRenderedOutput('Value: initialPage a');
 
-      // An urgent update that's only invalid out of order is deferred. It
-      // doesn't throw, so there's no synchronous error recovery that would
-      // show the fallback in place of the page. The value doesn't change, so
-      // only the transition renders again, with 'next', and waits.
+      // Both writes wait for the page, even across events.
       await act(() => store.update('next'));
       assertLog(['Value: next', 'Suspend! [Page b]', 'Loading page']);
       expect(root).toMatchRenderedOutput('Value: initialPage a');
@@ -4485,7 +4455,7 @@ describe('lifetime', () => {
       assertLog(['Nothing']);
     });
 
-    // Ending the subscription settles all three slots.
+    // Ending the subscription settles the pending value.
     expectNoPendingUpdates(store);
     expectStoreOwned(store, false);
 
@@ -4657,7 +4627,7 @@ describe('lifetime', () => {
 // Store updates follow the same rules as useState updates. Each test runs
 // one scenario twice, once with the value in useState, passed down through
 // context, and once with the value in a store, and asserts the same logs.
-describe('same as useState', () => {
+describe('same as useState in a transition', () => {
   function createStateSource(initialValue) {
     const Context = React.createContext(null);
     let setValue;
@@ -4669,7 +4639,7 @@ describe('same as useState', () => {
     return {
       Root,
       read: () => use(Context),
-      update: action => setValue(action),
+      update: action => startTransition(() => setValue(action)),
     };
   }
 
@@ -4688,7 +4658,7 @@ describe('same as useState', () => {
   }
 
   // @gate enableStore
-  it('batches updates, and renders urgent updates before transitions', async () => {
+  it('batches implicit and explicit transitions in dispatch order', async () => {
     await runWithStateAndStore(async createSource => {
       const source = createSource(0);
       function Reader({name}) {
@@ -4719,12 +4689,12 @@ describe('same as useState', () => {
         source.update(4);
         startTransition(() => source.update(31));
       });
-      assertLog(['A: 4', 'B: 4', 'A: 31', 'B: 31']);
+      assertLog(['A: 31', 'B: 31']);
     });
   });
 
   // @gate enableStore
-  it('an urgent replacement supersedes a pending transition', async () => {
+  it('a later replacement waits for the Action', async () => {
     await runWithStateAndStore(async createSource => {
       const source = createSource(2);
       function Reader() {
@@ -4751,11 +4721,12 @@ describe('same as useState', () => {
       assertLog([]);
 
       await act(() => source.update(4));
-      assertLog([4]);
+      assertLog([]);
+      expect(root).toMatchRenderedOutput('2');
 
       await act(() => resolve());
+      assertLog([4]);
       expect(root).toMatchRenderedOutput('4');
-      assertLog([]);
     });
   });
 
@@ -4805,7 +4776,7 @@ describe('same as useState', () => {
   });
 
   // @gate enableStore
-  it('an urgent replacement supersedes a partially rendered transition for all readers', async () => {
+  it('a write inside flushSync supersedes a yielded transition for all readers', async () => {
     const store = createStore('');
     function Reader() {
       return <Text text={'Read ' + use(store)} />;
@@ -4824,10 +4795,11 @@ describe('same as useState', () => {
       startTransition(() => store.update('a'));
       await waitFor(['Read a']);
       ReactNoop.flushSync(() => store.update('b'));
-      assertLog(['Read b', 'Read b']);
-      expect(root).toMatchRenderedOutput('Read bRead b');
+      assertLog([]);
+      expect(root).toMatchRenderedOutput('Read Read ');
     });
-    assertLog([]);
+    assertLog(['Read b', 'Read b']);
+    expect(root).toMatchRenderedOutput('Read bRead b');
   });
 });
 

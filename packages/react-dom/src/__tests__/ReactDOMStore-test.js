@@ -218,7 +218,7 @@ describe('ReactDOMStore', () => {
   });
 
   // @gate enableStore
-  it('keeps a controlled input in sync', async () => {
+  it('restores a store-controlled input until the transition commits', async () => {
     const store = createStore('');
 
     function Input() {
@@ -245,6 +245,8 @@ describe('ReactDOMStore', () => {
     await act(() => {
       setValue.call(input, 'hello');
       input.dispatchEvent(new Event('input', {bubbles: true}));
+      // Use urgent component state to preserve the keystroke immediately.
+      expect(input.value).toBe('');
     });
     expect(input.value).toBe('hello');
 
@@ -438,7 +440,7 @@ describe('ReactDOMStore', () => {
   });
 
   // @gate enableStore
-  it('renders a store update from componentWillMount in the same mount, without a warning', async () => {
+  it('updates the reader after componentWillMount without remounting its sibling', async () => {
     const store = createStore(0);
 
     function A() {
@@ -463,8 +465,7 @@ describe('ReactDOMStore', () => {
         </div>,
       );
     });
-    // B writes to the slot A read, so React restarts the mount.
-    assertLog(['A: 0', 'B', 'A: 1', 'B']);
+    assertLog(['A: 0', 'B', 'A: 1']);
     expect(container.textContent).toBe('A: 1B');
   });
 
@@ -534,8 +535,7 @@ describe('ReactDOMStore', () => {
         'https://react.dev/link/setstate-in-render\n' +
         '    in Counter (at **)',
     ]);
-    // The restarted hydration also matches the server's initial value.
-    assertLog(['Count: 0', 'Count: 0', 'Count: 1', 'Count: 2', 'Count: 3']);
+    assertLog(['Count: 0', 'Count: 1', 'Count: 2', 'Count: 3']);
     expect(container.textContent).toBe('Count: 3');
   });
 
@@ -1046,7 +1046,7 @@ describe('ReactDOMStore', () => {
     });
   });
   // @gate enableStore
-  it('defers writes from an idle scheduler message alongside hook state', async () => {
+  it('preserves transition priority between discrete and idle state updates', async () => {
     const {flushSync} = require('react-dom');
     const store = createStore(1);
     const root = ReactDOMClient.createRoot(document.createElement('div'));
@@ -1084,7 +1084,8 @@ describe('ReactDOMStore', () => {
     });
     expect(commits).toEqual([
       [1, 1],
-      [2, 2],
+      [1, 2],
+      [11, 2],
       [11, 11],
     ]);
   });

@@ -26,7 +26,7 @@ import {
   getEntangledLanes,
   markRootEntangled,
 } from './ReactFiberLane';
-import {enqueueConcurrentRenderForLane} from './ReactFiberConcurrentUpdates';
+import {enqueueConcurrentStoreUpdate} from './ReactFiberConcurrentUpdates';
 import {
   scheduleUpdateOnFiber,
   markSkippedUpdateLanes,
@@ -401,7 +401,7 @@ function updateObservedStore<T, A>(
   const hostRoot = root.current;
   if (!alreadyPending || enableSchedulingProfiler) {
     getReaders(store).forEach(fiber => {
-      enqueueConcurrentRenderForLane(fiber, lane);
+      enqueueConcurrentStoreUpdate(root, fiber, lane);
       if (enableSchedulingProfiler) markStateUpdateScheduled(fiber, lane);
     });
   }
@@ -423,10 +423,11 @@ export function getStoreReads(fiber: Fiber | null): Reads | null {
 function subscribeStore(store: ReactStore<any, any>, fiber: Fiber): void {
   getReaders(store).add(fiber);
   // A write between the first read and subscription missed this Fiber.
-  const work: StoreWork = storeWork.get(store._owner as any) as any;
+  const root: FiberRoot = store._owner as any;
+  const work: StoreWork = storeWork.get(root) as any;
   const missed = (work.stores.get(store) || NoLanes) & ~fiber.lanes;
   if (missed !== NoLanes) {
-    enqueueConcurrentRenderForLane(fiber, pickArbitraryLane(missed));
+    enqueueConcurrentStoreUpdate(root, fiber, pickArbitraryLane(missed));
   }
 }
 
@@ -471,8 +472,9 @@ export function commitStoreReads(
       if (!is(next[i + 1], store._committed)) stale = true;
     }
     if (stale) {
-      const root = enqueueConcurrentRenderForLane(finished, SyncLane);
-      if (root !== null) scheduleUpdateOnFiber(root, finished, SyncLane);
+      const root = next[0]._owner;
+      enqueueConcurrentStoreUpdate(root, finished, SyncLane);
+      scheduleUpdateOnFiber(root, finished, SyncLane);
     }
   }
 }

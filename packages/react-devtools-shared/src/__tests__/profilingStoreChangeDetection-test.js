@@ -136,8 +136,10 @@ describe('profiling store change detection', () => {
     utils.act(() => store.profilerStore.startProfiling());
     // Hooks: [state, storeB] -> [state, storeA, storeB], and storeB changes.
     utils.act(() => {
-      setState('abc');
-      storeB.update(3);
+      React.startTransition(() => {
+        setState('abc');
+        storeB.update(3);
+      });
     });
     // storeB is unchanged here.
     utils.act(() => setState('abd'));
@@ -146,6 +148,27 @@ describe('profiling store change detection', () => {
     expect(getChangedHooks()).toEqual([
       {hooks: [0], storeReads: [0]},
       {hooks: [0], storeReads: []},
+    ]);
+  });
+
+  // @reactVersion >= 19.3
+  it('attributes a bare store write separately from an urgent state change', () => {
+    const storeA = createStore(1);
+    const storeB = createStore(2);
+    const {Component, getSetState} = createComponent(storeA, storeB);
+    utils.act(() => render(<Component />));
+    const setState = getSetState();
+    utils.act(() => setState('def'));
+
+    utils.act(() => store.profilerStore.startProfiling());
+    utils.act(() => {
+      setState('abc');
+      storeB.update(3);
+    });
+    utils.act(() => store.profilerStore.stopProfiling());
+    expect(getChangedHooks()).toEqual([
+      {hooks: [0], storeReads: []},
+      {hooks: [], storeReads: [0]},
     ]);
   });
 
